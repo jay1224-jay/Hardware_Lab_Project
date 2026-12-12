@@ -5,14 +5,12 @@ module clock_divider #(
     output logic clk_div
 );
 
-    logic [n-1:0] num;
-    logic [n-1:0] next_num;
+    logic [n-1:0] num = '0;
 
     always_ff @(posedge clk) begin
-        num <= next_num;
+        num <= num + 1'b1;
     end
 
-    assign next_num = num + 1;
     assign clk_div = num[n-1];
 
 endmodule
