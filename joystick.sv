@@ -21,13 +21,14 @@ module joystick (
     logic [5:0] bit_count;
     logic [2:0] byte_count;
     logic [7:0] shift_reg;
-    logic [7:0] rx_byte [0:4];
+    logic [7:0] rx_byte [0:3];
     logic frame_ready;
 
     logic [15:0] x_raw;
     logic [15:0] y_raw;
-    logic [16:0] x_scaled;
-    logic [15:0] y_scaled;
+    logic [8:0] x_scaled;
+    logic [7:0] y_scaled;
+    logic [7:0] y_filtered;
     logic signed [9:0] x_delta;
     logic signed [9:0] y_delta;
     logic signed [9:0] x_next;
@@ -109,14 +110,24 @@ module joystick (
     always_comb begin
         // Use half of each axis range to make the object less sensitive.
         // The joystick midpoint (128) still maps to the canvas midpoint.
-        x_scaled = 17'd80 + ((x_raw[15:8] * 32'd160) >> 8);
-        y_scaled = 16'd60 + ((y_raw[15:8] * 32'd120) >> 8);
+        // The stick's right direction decreases raw X on this board.
+        x_scaled = 9'd240 - ((x_raw[15:8] * 16'd160) >> 8);
+        y_scaled = 8'd60 + ((y_filtered * 16'd120) >> 8);
         x_delta = $signed({1'b0, x_scaled[8:0]}) -
                   $signed({1'b0, x_position});
         y_delta = $signed({1'b0, y_scaled[7:0]}) -
                   $signed({2'b00, y_position});
         x_next = $signed({1'b0, x_position}) + (x_delta / 4);
         y_next = $signed({2'b00, y_position}) + (y_delta / 4);
+    end
+
+    // Smooth noisy vertical samples before they can move the rendered object.
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            y_filtered <= 8'd128;
+        end else if (frame_ready) begin
+            y_filtered <= (12'd15 * y_filtered + y_raw[15:8]) >> 4;
+        end
     end
 
     always_ff @(posedge clk) begin
