@@ -48,6 +48,10 @@ The Batter FPGA is responsible for:
 - Detecting collisions between the ball and the bat.
 - Determining whether the batter successfully hits the ball.
 - Displaying the batting scene and ball flight trajectory through VGA.
+- Rendering a bright batter's-eye field that narrows toward the horizon, with simple perspective foul lines.
+- Displaying the 200x200 batter image from block memory just left of the zone border.
+- Moving the bat continuously from the stick's center-relative deflection.
+- Using `btnR` to toggle the horizontal, wood-colored bat between a solid fill and a transparent interior with a gray border.
 
 ## System Architecture
 
@@ -105,6 +109,9 @@ Additional modules, such as collision detection and game state control, may be i
 - Joysticks for player input
 - VGA-compatible displays
 - VGA cables
+
+The game renders on a 640x480 active VGA raster. Joystick positions use a
+320x240 logical range and are scaled to match the display.
 
 ## Development Environment
 

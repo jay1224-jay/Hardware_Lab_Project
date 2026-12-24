@@ -2,6 +2,7 @@ module batter (
     input  logic       clk,
     input  logic       rst,
     input  logic       JSTK_MISO,
+    input  logic       btnR,
     output logic       JSTK_MOSI,
     output logic       JSTK_SCLK,
     output logic       JSTK_CS,
@@ -26,7 +27,18 @@ module batter (
     logic [8:0] frame_x;
     logic [7:0] frame_y;
     logic       vsync_d;
-    logic [7:0] buttons;
+    logic       bat_hollow;
+    logic       frame_bat_hollow;
+    logic       btnR_meta;
+    logic       btnR_sync;
+    logic       btnR_debounced;
+    logic [19:0] btnR_count;
+    logic       btnR_pixel_meta;
+    logic       btnR_pixel_sync;
+    logic       btnR_pixel_d;
+    logic       btn_deb_one;
+
+    localparam integer BTN_DEBOUNCE_CYCLES = 1000000;
 
     // Basys3 clock = 100 MHz. n=2 makes clk_div toggle at 25 MHz.
     clock_divider #(.n(2)) pixel_clock (
@@ -44,26 +56,61 @@ module batter (
         .v_cnt(v_cnt)
     );
 
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            btnR_meta      <= 1'b0;
+            btnR_sync      <= 1'b0;
+            btnR_debounced <= 1'b0;
+            btnR_count     <= '0;
+        end else begin
+            btnR_meta <= btnR;
+            btnR_sync <= btnR_meta;
+
+            if (btnR_sync == btnR_debounced) begin
+                btnR_count <= '0;
+            end else if (btnR_count == BTN_DEBOUNCE_CYCLES - 1) begin
+                btnR_debounced <= btnR_sync;
+                btnR_count <= '0;
+            end else begin
+                btnR_count <= btnR_count + 1'b1;
+            end
+        end
+    end
+
+    assign btn_deb_one = btnR_pixel_sync && !btnR_pixel_d;
+
     always_ff @(posedge pclk) begin
         if (rst) begin
-            image_x_meta <= 9'd160;
-            image_y_meta <= 8'd120;
-            image_x_sync <= 9'd160;
-            image_y_sync <= 8'd120;
-            frame_x      <= 9'd160;
-            frame_y      <= 8'd120;
+            image_x_meta <= 9'd120;
+            image_y_meta <= 8'd112;
+            image_x_sync <= 9'd120;
+            image_y_sync <= 8'd112;
+            frame_x      <= 9'd120;
+            frame_y      <= 8'd112;
             vsync_d      <= 1'b1;
+            bat_hollow   <= 1'b0;
+            frame_bat_hollow <= 1'b0;
+            btnR_pixel_meta <= 1'b0;
+            btnR_pixel_sync <= 1'b0;
+            btnR_pixel_d <= 1'b0;
         end else begin
             image_x_meta <= image_x;
             image_y_meta <= image_y;
             image_x_sync <= image_x_meta;
             image_y_sync <= image_y_meta;
             vsync_d      <= vsync;
+            btnR_pixel_meta <= btnR_debounced;
+            btnR_pixel_sync <= btnR_pixel_meta;
+            btnR_pixel_d <= btnR_pixel_sync;
+
+            if (btn_deb_one)
+                bat_hollow <= ~bat_hollow;
 
             // Sample the position during vertical blank for the next frame.
             if (vsync && !vsync_d) begin
                 frame_x <= image_x_sync;
                 frame_y <= image_y_sync;
+                frame_bat_hollow <= bat_hollow;
             end
         end
     end
@@ -76,8 +123,7 @@ module batter (
         .sclk(JSTK_SCLK),
         .cs(JSTK_CS),
         .x_position(image_x),
-        .y_position(image_y),
-        .buttons(buttons)
+        .y_position(image_y)
     );
 
     vga_render renderer (
@@ -88,6 +134,7 @@ module batter (
         .v_cnt(v_cnt),
         .image_x(frame_x),
         .image_y(frame_y),
+        .bat_hollow(frame_bat_hollow),
         .vga_r(vgaRed),
         .vga_g(vgaGreen),
         .vga_b(vgaBlue)
@@ -95,10 +142,10 @@ module batter (
 
     // Bits are up, left, right, down; diagonals light both relevant LEDs.
     always_comb begin
-        LED[0] = image_y_sync < 8'd112;
-        LED[1] = image_x_sync < 9'd152;
-        LED[2] = image_x_sync > 9'd168;
-        LED[3] = image_y_sync > 8'd128;
+        LED[0] = image_y_sync < 8'd104;
+        LED[1] = image_x_sync < 9'd112;
+        LED[2] = image_x_sync > 9'd128;
+        LED[3] = image_y_sync > 8'd120;
     end
 
 endmodule
