@@ -6,24 +6,25 @@ module vga_render (
     input  logic [9:0]  v_cnt,
     input  logic [8:0]  image_x,
     input  logic [7:0]  image_y,
+    input  logic        image_blue,
     output logic [3:0]  vga_r,
     output logic [3:0]  vga_g,
     output logic [3:0]  vga_b
 );
 
-    localparam integer CANVAS_W = 320;
-    localparam integer CANVAS_H = 240;
-    localparam integer IMAGE_W = 24;
-    localparam integer IMAGE_H = 24;
-    localparam integer ZONE_X = 120;
-    localparam integer ZONE_Y = 80;
-    localparam integer ZONE_SIZE = 80;
-    localparam integer ZONE_BORDER = 2;
+    localparam integer CANVAS_W = 640;
+    localparam integer CANVAS_H = 480;
+    localparam integer IMAGE_W = 48;
+    localparam integer IMAGE_H = 48;
+    localparam integer ZONE_X = 240;
+    localparam integer ZONE_Y = 160;
+    localparam integer ZONE_SIZE = 160;
+    localparam integer ZONE_BORDER = 4;
 
-    logic [8:0] canvas_x;
-    logic [7:0] canvas_y;
-    logic [8:0] object_x;
-    logic [7:0] object_y;
+    logic [9:0] canvas_x;
+    logic [8:0] canvas_y;
+    logic [9:0] object_x;
+    logic [8:0] object_y;
     logic in_canvas;
     logic in_zone;
     logic zone_border;
@@ -33,12 +34,12 @@ module vga_render (
     logic [3:0] pixel_b;
 
     always_comb begin
-        // Scale the 320x240 logical canvas to the 640x480 VGA raster.
-        canvas_x = h_cnt[9:1];
-        canvas_y = v_cnt[8:1];
+        // Render on the native 640x480 raster; joystick positions are 320x240.
+        canvas_x = h_cnt;
+        canvas_y = v_cnt[8:0];
         in_canvas = (canvas_x < CANVAS_W) && (canvas_y < CANVAS_H);
-        object_x = image_x;
-        object_y = image_y;
+        object_x = {image_x, 1'b0};
+        object_y = {image_y, 1'b0};
         in_zone = (canvas_x >= ZONE_X) &&
                   (canvas_x < ZONE_X + ZONE_SIZE) &&
                   (canvas_y >= ZONE_Y) &&
@@ -71,9 +72,9 @@ module vga_render (
                 end
 
                 if (in_object) begin
-                    pixel_r = 4'hF;
+                    pixel_r = image_blue ? 4'h0 : 4'hF;
                     pixel_g = 4'h2;
-                    pixel_b = 4'h2;
+                    pixel_b = image_blue ? 4'hF : 4'h2;
                 end
             end
         end
