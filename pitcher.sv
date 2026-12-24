@@ -166,16 +166,16 @@ module pitcher (
                     end
                     if (enter && !tx_busy) begin
                         accuracy_val <= circle_val[3:1];
-                        tx_data  <= {7'd0, circle_val[3:1], pitch_type};
-                        tx_start <= 1'b1;
-                        state    <= STATE_SEND_AIM;
+                        tx_data      <= {7'd0, circle_val[3:1], pitch_type};
+                        tx_start     <= 1'b1;
+                        state        <= STATE_SEND_AIM;
                     end
                 end
                 STATE_SEND_AIM: begin
                     if (!tx_busy) begin
-                        tx_data <= {2'd0, aim_x, aim_y};
+                        tx_data  <= {2'd0, aim_x, aim_y};
                         tx_start <= 1'b1;
-                        state <= STATE_WAIT;
+                        state    <= STATE_WAIT;
                     end
                 end
                 STATE_WAIT: begin
