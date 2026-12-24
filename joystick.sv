@@ -37,8 +37,8 @@ module joystick (
 
     localparam logic signed [10:0] DEADZONE = 11'sd20;
     localparam logic signed [17:0] MOTION_THRESHOLD = 18'sd8192;
-    localparam logic [8:0] X_MAX = 9'd296;
-    localparam logic [7:0] Y_MAX = 8'd216;
+    localparam logic [8:0] X_MAX = 9'd240;
+    localparam logic [7:0] Y_MAX = 8'd224;
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -135,8 +135,8 @@ module joystick (
 
     always_ff @(posedge clk) begin
         if (reset) begin
-            x_position <= 9'd148;
-            y_position <= 8'd108;
+            x_position <= 9'd120;
+            y_position <= 8'd112;
             x_motion_acc <= '0;
             y_motion_acc <= '0;
         end else if (frame_ready) begin
