@@ -7,7 +7,10 @@ module vga_render (
     input  logic [8:0]  image_x,
     input  logic [7:0]  image_y,
     input  logic        scene2,
+    input  logic        swing_pulse,
     input  logic        bat_hollow,
+    output logic        hit_pulse,
+    output logic        miss_pulse,
     output logic [3:0]  vga_r,
     output logic [3:0]  vga_g,
     output logic [3:0]  vga_b
@@ -32,11 +35,13 @@ module vga_render (
     localparam integer BALL_FLIGHT_START_X = 320;
     localparam integer BALL_FLIGHT_START_Y = 360;
     localparam integer BALL_FLIGHT_END_X = 500;
+    localparam integer PITCH_DELAY_FRAMES = 180;
+    localparam integer PITCH_TRAVEL_FRAMES = 60;
+    localparam integer SWING_MISS_FRAMES = 12;
     localparam integer ZONE_X = 240;
     localparam integer ZONE_Y = 280;
     localparam integer ZONE_SIZE = 160;
     localparam integer ZONE_BORDER = 4;
-    localparam integer PANEL_DIVIDER_Y = 240;
     localparam integer FIELD_HORIZON_Y = CANVAS_H / 4;
 
     logic [9:0] canvas_x;
@@ -57,11 +62,19 @@ module vga_render (
     logic [9:0] ball_center_x;
     logic [9:0] ball_center_y;
     logic [3:0] ball_row_half_width;
-    logic [7:0] ball_progress;
+    logic [7:0] ball_progress = 8'd0;
+    logic [7:0] scene1_frame_count = 8'd0;
+    logic [5:0] pitch_progress = 6'd0;
+    logic miss_pending;
+    logic [3:0] miss_frame_count;
     logic [16:0] ball_x_product;
     logic [15:0] ball_curve_product;
+    logic [13:0] pitch_x_product;
+    logic [13:0] pitch_y_product;
     logic [8:0] flight_ball_x;
     logic [8:0] flight_ball_y;
+    logic [9:0] pitch_ball_x;
+    logic [9:0] pitch_ball_y;
     logic [6:0] pitcher_local_x;
     logic [6:0] pitcher_local_y;
     logic [13:0] pitcher_addr;
@@ -71,6 +84,7 @@ module vga_render (
     logic zone_border;
     logic in_pitcher;
     logic in_ball;
+    logic ball_hits_bat;
     logic in_object;
     logic bat_border;
     logic in_field;
@@ -116,12 +130,15 @@ module vga_render (
                           canvas_x - 10'd320 : 10'd320 - canvas_x;
         field_depth = (canvas_y >= FIELD_HORIZON_Y && canvas_y < CANVAS_H) ?
                       canvas_y - FIELD_HORIZON_Y : 9'd0;
-        // Map the 359 rows below the apex to a 320-pixel half-width.
         field_half_width = field_depth - (field_depth / 9'd9);
         field_left = 10'd320 - {1'b0, field_half_width};
         field_right = 10'd320 + {1'b0, field_half_width};
         in_field = (canvas_y >= FIELD_HORIZON_Y) &&
                    (canvas_x >= field_left) && (canvas_x <= field_right);
+        in_zone = (canvas_x >= ZONE_X) &&
+                  (canvas_x < ZONE_X + ZONE_SIZE) &&
+                  (canvas_y >= ZONE_Y) &&
+                  (canvas_y < ZONE_Y + ZONE_SIZE);
         foul_line = in_field && (field_half_width > 9'd2) &&
                     (center_distance >= field_half_width - 9'd2);
         in_batter = valid &&
@@ -138,8 +155,12 @@ module vga_render (
                              {8'd0, (8'd255 - ball_progress)};
         flight_ball_x = BALL_FLIGHT_START_X + ball_x_product[16:8];
         flight_ball_y = BALL_FLIGHT_START_Y - ball_curve_product[14:7];
-        ball_center_x = scene2 ? {1'b0, flight_ball_x} : BALL_CENTER_X;
-        ball_center_y = scene2 ? {1'b0, flight_ball_y} : BALL_CENTER_Y;
+        pitch_x_product = {8'd0, pitch_progress} * 8'd70;
+        pitch_y_product = {8'd0, pitch_progress} * 8'd240;
+        pitch_ball_x = BALL_CENTER_X - (pitch_x_product / 7'd60);
+        pitch_ball_y = BALL_CENTER_Y + (pitch_y_product / 7'd60);
+        ball_center_x = scene2 ? {1'b0, flight_ball_x} : pitch_ball_x;
+        ball_center_y = scene2 ? {1'b0, flight_ball_y} : pitch_ball_y;
         in_pitcher = !scene2 && valid &&
                      (canvas_x >= PITCHER_X) &&
                      (canvas_x < PITCHER_X + PITCHER_IMAGE_W) &&
@@ -163,10 +184,6 @@ module vga_render (
         endcase
         in_ball = valid && (ball_dy <= BALL_RADIUS) &&
                   (ball_dx <= ball_row_half_width);
-        in_zone = (canvas_x >= ZONE_X) &&
-                  (canvas_x < ZONE_X + ZONE_SIZE) &&
-                  (canvas_y >= ZONE_Y) &&
-                  (canvas_y < ZONE_Y + ZONE_SIZE);
         zone_border = in_zone &&
                       ((canvas_x < ZONE_X + ZONE_BORDER) ||
                        (canvas_x >= ZONE_X + ZONE_SIZE - ZONE_BORDER) ||
@@ -182,6 +199,10 @@ module vga_render (
                       (canvas_x >= object_x + IMAGE_W - BAT_BORDER) ||
                       (canvas_y < object_y + BAT_BORDER) ||
                       (canvas_y >= object_y + IMAGE_H - BAT_BORDER));
+        ball_hits_bat = (ball_center_x + BALL_RADIUS >= object_x) &&
+                        (ball_center_x <= object_x + IMAGE_W + BALL_RADIUS) &&
+                        (ball_center_y + BALL_RADIUS >= object_y) &&
+                        (ball_center_y <= object_y + IMAGE_H + BALL_RADIUS);
 
         scene_r = 4'h0;
         scene_g = 4'h0;
@@ -219,24 +240,77 @@ module vga_render (
                     scene_b = 4'hF;
                 end
 
-                if (canvas_y == PANEL_DIVIDER_Y - 1) begin
-                    scene_r = 4'hC;
-                    scene_g = 4'hC;
-                    scene_b = 4'hC;
-                end
             end
         end
     end
 
     always_ff @(posedge pclk) begin
-        if (reset || !scene2)
+        if (reset) begin
             ball_progress <= 8'd0;
-        else if (valid && (h_cnt == CANVAS_W - 1) &&
-                 (v_cnt == CANVAS_H - 1) && (ball_progress != 8'hFF)) begin
-            if (ball_progress >= 8'd254)
-                ball_progress <= 8'hFF;
-            else
-                ball_progress <= ball_progress + 8'd2;
+            scene1_frame_count <= 8'd0;
+            pitch_progress <= 6'd0;
+        end else if (scene2) begin
+            scene1_frame_count <= 8'd0;
+            pitch_progress <= 6'd0;
+
+            if (valid && (h_cnt == CANVAS_W - 1) &&
+                (v_cnt == CANVAS_H - 1) && (ball_progress != 8'hFF)) begin
+                if (ball_progress >= 8'd254)
+                    ball_progress <= 8'hFF;
+                else
+                    ball_progress <= ball_progress + 8'd2;
+            end
+        end else begin
+            ball_progress <= 8'd0;
+
+            if (miss_pulse) begin
+                scene1_frame_count <= 8'd0;
+                pitch_progress <= 6'd0;
+            end else if (valid && (h_cnt == CANVAS_W - 1) &&
+                (v_cnt == CANVAS_H - 1)) begin
+                if (scene1_frame_count < PITCH_DELAY_FRAMES)
+                    scene1_frame_count <= scene1_frame_count + 1'b1;
+                else if (pitch_progress < PITCH_TRAVEL_FRAMES)
+                    pitch_progress <= pitch_progress + 1'b1;
+            end
+        end
+    end
+
+    always_ff @(posedge pclk) begin
+        if (reset) begin
+            hit_pulse <= 1'b0;
+            miss_pulse <= 1'b0;
+            miss_pending <= 1'b0;
+            miss_frame_count <= 4'd0;
+        end else begin
+            hit_pulse <= 1'b0;
+            miss_pulse <= 1'b0;
+
+            if (scene2) begin
+                miss_pending <= 1'b0;
+                miss_frame_count <= 4'd0;
+            end else begin
+                if (swing_pulse && !miss_pending) begin
+                    if (ball_hits_bat)
+                        hit_pulse <= 1'b1;
+                    else begin
+                        miss_pending <= 1'b1;
+                        miss_frame_count <= 4'd0;
+                    end
+                end
+
+                if (miss_pending && valid &&
+                    (h_cnt == CANVAS_W - 1) &&
+                    (v_cnt == CANVAS_H - 1)) begin
+                    if (miss_frame_count == SWING_MISS_FRAMES - 1) begin
+                        miss_pulse <= 1'b1;
+                        miss_pending <= 1'b0;
+                        miss_frame_count <= 4'd0;
+                    end else begin
+                        miss_frame_count <= miss_frame_count + 1'b1;
+                    end
+                end
+            end
         end
     end
 

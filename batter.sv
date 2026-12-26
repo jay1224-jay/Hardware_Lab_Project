@@ -28,10 +28,12 @@ module batter (
     logic [8:0] frame_x;
     logic [7:0] frame_y;
     logic       vsync_d;
-    logic       bat_hollow;
-    logic       frame_bat_hollow;
-    logic       frame_scene2;
-    logic       scene2_active;
+    logic       bat_hollow = 1'b1;
+    logic       frame_bat_hollow = 1'b1;
+    logic       frame_scene2 = 1'b0;
+    logic       scene2_active = 1'b0;
+    logic       renderer_hit;
+    logic       renderer_miss;
     logic       btnL_meta;
     logic       btnL_sync;
     logic       btnL_debounced;
@@ -118,8 +120,8 @@ module batter (
             vsync_d      <= 1'b1;
             scene2_active <= 1'b0;
             frame_scene2 <= 1'b0;
-            bat_hollow   <= 1'b0;
-            frame_bat_hollow <= 1'b0;
+            bat_hollow   <= 1'b1;
+            frame_bat_hollow <= 1'b1;
             btnL_pixel_meta <= 1'b0;
             btnL_pixel_sync <= 1'b0;
             btnL_pixel_d <= 1'b0;
@@ -139,11 +141,17 @@ module batter (
             btnR_pixel_sync <= btnR_pixel_meta;
             btnR_pixel_d <= btnR_pixel_sync;
 
-            if (btnL_deb_one)
-                scene2_active <= ~scene2_active;
-
-            if (btn_deb_one)
-                bat_hollow <= ~bat_hollow;
+            if (btnL_deb_one && scene2_active) begin
+                scene2_active <= 1'b0;
+                bat_hollow <= 1'b1;
+            end else begin
+                if (btn_deb_one && !scene2_active && bat_hollow)
+                    bat_hollow <= 1'b0;
+                if (renderer_hit)
+                    scene2_active <= 1'b1;
+                if (renderer_miss)
+                    bat_hollow <= 1'b1;
+            end
 
             // Sample the position during vertical blank for the next frame.
             if (vsync && !vsync_d) begin
@@ -175,7 +183,10 @@ module batter (
         .image_x(frame_x),
         .image_y(frame_y),
         .scene2(frame_scene2),
+        .swing_pulse(btn_deb_one && !scene2_active && bat_hollow),
         .bat_hollow(frame_bat_hollow),
+        .hit_pulse(renderer_hit),
+        .miss_pulse(renderer_miss),
         .vga_r(vgaRed),
         .vga_g(vgaGreen),
         .vga_b(vgaBlue)
