@@ -37,8 +37,11 @@ module joystick (
 
     localparam logic signed [10:0] DEADZONE = 11'sd20;
     localparam logic signed [17:0] MOTION_THRESHOLD = 18'sd8192;
-    localparam logic [8:0] X_MAX = 9'd240;
-    localparam logic [7:0] Y_MAX = 8'd224;
+    // Keep the bat center inside the 160x160 zone after 2x raster scaling.
+    localparam logic [8:0] X_MIN = 9'd80;
+    localparam logic [8:0] X_MAX = 9'd159;
+    localparam logic [7:0] Y_MIN = 8'd132;
+    localparam logic [7:0] Y_MAX = 8'd211;
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -136,14 +139,14 @@ module joystick (
     always_ff @(posedge clk) begin
         if (reset) begin
             x_position <= 9'd120;
-            y_position <= 8'd112;
+            y_position <= 8'd172;
             x_motion_acc <= '0;
             y_motion_acc <= '0;
         end else if (frame_ready) begin
             if (x_stick_delta >= -DEADZONE && x_stick_delta <= DEADZONE) begin
                 x_motion_acc <= '0;
-            end else if ((x_position == X_MAX && x_stick_delta > DEADZONE) ||
-                         (x_position == 0 && x_stick_delta < -DEADZONE)) begin
+            end else if ((x_position >= X_MAX && x_stick_delta > DEADZONE) ||
+                         (x_position <= X_MIN && x_stick_delta < -DEADZONE)) begin
                 x_motion_acc <= '0;
             end else if (x_motion_sum >= MOTION_THRESHOLD) begin
                 if (x_position < X_MAX) begin
@@ -153,7 +156,7 @@ module joystick (
                     x_motion_acc <= '0;
                 end
             end else if (x_motion_sum <= -MOTION_THRESHOLD) begin
-                if (x_position > 0) begin
+                if (x_position > X_MIN) begin
                     x_position <= x_position - 1'b1;
                     x_motion_acc <= x_motion_sum + MOTION_THRESHOLD;
                 end else begin
@@ -165,8 +168,8 @@ module joystick (
 
             if (y_stick_delta >= -DEADZONE && y_stick_delta <= DEADZONE) begin
                 y_motion_acc <= '0;
-            end else if ((y_position == Y_MAX && y_stick_delta > DEADZONE) ||
-                         (y_position == 0 && y_stick_delta < -DEADZONE)) begin
+            end else if ((y_position >= Y_MAX && y_stick_delta > DEADZONE) ||
+                         (y_position <= Y_MIN && y_stick_delta < -DEADZONE)) begin
                 y_motion_acc <= '0;
             end else if (y_motion_sum >= MOTION_THRESHOLD) begin
                 if (y_position < Y_MAX) begin
@@ -176,7 +179,7 @@ module joystick (
                     y_motion_acc <= '0;
                 end
             end else if (y_motion_sum <= -MOTION_THRESHOLD) begin
-                if (y_position > 0) begin
+                if (y_position > Y_MIN) begin
                     y_position <= y_position - 1'b1;
                     y_motion_acc <= y_motion_sum + MOTION_THRESHOLD;
                 end else begin

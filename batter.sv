@@ -2,6 +2,7 @@ module batter (
     input  logic       clk,
     input  logic       rst,
     input  logic       JSTK_MISO,
+    input  logic       btnL,
     input  logic       btnR,
     output logic       JSTK_MOSI,
     output logic       JSTK_SCLK,
@@ -29,6 +30,12 @@ module batter (
     logic       vsync_d;
     logic       bat_hollow;
     logic       frame_bat_hollow;
+    logic       frame_scene2;
+    logic       scene2_active;
+    logic       btnL_meta;
+    logic       btnL_sync;
+    logic       btnL_debounced;
+    logic [19:0] btnL_count;
     logic       btnR_meta;
     logic       btnR_sync;
     logic       btnR_debounced;
@@ -36,6 +43,10 @@ module batter (
     logic       btnR_pixel_meta;
     logic       btnR_pixel_sync;
     logic       btnR_pixel_d;
+    logic       btnL_pixel_meta;
+    logic       btnL_pixel_sync;
+    logic       btnL_pixel_d;
+    logic       btnL_deb_one;
     logic       btn_deb_one;
 
     localparam integer BTN_DEBOUNCE_CYCLES = 1000000;
@@ -58,11 +69,27 @@ module batter (
 
     always_ff @(posedge clk) begin
         if (rst) begin
+            btnL_meta      <= 1'b0;
+            btnL_sync      <= 1'b0;
+            btnL_debounced <= 1'b0;
+            btnL_count     <= '0;
             btnR_meta      <= 1'b0;
             btnR_sync      <= 1'b0;
             btnR_debounced <= 1'b0;
             btnR_count     <= '0;
         end else begin
+            btnL_meta <= btnL;
+            btnL_sync <= btnL_meta;
+
+            if (btnL_sync == btnL_debounced) begin
+                btnL_count <= '0;
+            end else if (btnL_count == BTN_DEBOUNCE_CYCLES - 1) begin
+                btnL_debounced <= btnL_sync;
+                btnL_count <= '0;
+            end else begin
+                btnL_count <= btnL_count + 1'b1;
+            end
+
             btnR_meta <= btnR;
             btnR_sync <= btnR_meta;
 
@@ -77,19 +104,25 @@ module batter (
         end
     end
 
+    assign btnL_deb_one = btnL_pixel_sync && !btnL_pixel_d;
     assign btn_deb_one = btnR_pixel_sync && !btnR_pixel_d;
 
     always_ff @(posedge pclk) begin
         if (rst) begin
             image_x_meta <= 9'd120;
-            image_y_meta <= 8'd112;
+            image_y_meta <= 8'd172;
             image_x_sync <= 9'd120;
-            image_y_sync <= 8'd112;
+            image_y_sync <= 8'd172;
             frame_x      <= 9'd120;
-            frame_y      <= 8'd112;
+            frame_y      <= 8'd172;
             vsync_d      <= 1'b1;
+            scene2_active <= 1'b0;
+            frame_scene2 <= 1'b0;
             bat_hollow   <= 1'b0;
             frame_bat_hollow <= 1'b0;
+            btnL_pixel_meta <= 1'b0;
+            btnL_pixel_sync <= 1'b0;
+            btnL_pixel_d <= 1'b0;
             btnR_pixel_meta <= 1'b0;
             btnR_pixel_sync <= 1'b0;
             btnR_pixel_d <= 1'b0;
@@ -99,9 +132,15 @@ module batter (
             image_x_sync <= image_x_meta;
             image_y_sync <= image_y_meta;
             vsync_d      <= vsync;
+            btnL_pixel_meta <= btnL_debounced;
+            btnL_pixel_sync <= btnL_pixel_meta;
+            btnL_pixel_d <= btnL_pixel_sync;
             btnR_pixel_meta <= btnR_debounced;
             btnR_pixel_sync <= btnR_pixel_meta;
             btnR_pixel_d <= btnR_pixel_sync;
+
+            if (btnL_deb_one)
+                scene2_active <= ~scene2_active;
 
             if (btn_deb_one)
                 bat_hollow <= ~bat_hollow;
@@ -110,6 +149,7 @@ module batter (
             if (vsync && !vsync_d) begin
                 frame_x <= image_x_sync;
                 frame_y <= image_y_sync;
+                frame_scene2 <= scene2_active;
                 frame_bat_hollow <= bat_hollow;
             end
         end
@@ -134,6 +174,7 @@ module batter (
         .v_cnt(v_cnt),
         .image_x(frame_x),
         .image_y(frame_y),
+        .scene2(frame_scene2),
         .bat_hollow(frame_bat_hollow),
         .vga_r(vgaRed),
         .vga_g(vgaGreen),
@@ -142,10 +183,10 @@ module batter (
 
     // Bits are up, left, right, down; diagonals light both relevant LEDs.
     always_comb begin
-        LED[0] = image_y_sync < 8'd104;
+        LED[0] = image_y_sync < 8'd164;
         LED[1] = image_x_sync < 9'd112;
         LED[2] = image_x_sync > 9'd128;
-        LED[3] = image_y_sync > 8'd120;
+        LED[3] = image_y_sync > 8'd180;
     end
 
 endmodule

@@ -48,9 +48,11 @@ The Batter FPGA is responsible for:
 - Detecting collisions between the ball and the bat.
 - Determining whether the batter successfully hits the ball.
 - Displaying the batting scene and ball flight trajectory through VGA.
-- Rendering a bright batter's-eye field that narrows toward the horizon, with simple perspective foul lines.
-- Displaying the 200x200 batter image from block memory just left of the zone border.
-- Moving the bat continuously from the stick's center-relative deflection.
+- Showing the 100x100 pitcher image and a white baseball in the upper half of the VGA scene, with the batting area below.
+- Using `btnL` to toggle a second scene where the ball follows a parabolic hit-flight path over the same field.
+- Rendering a solid-color triangular batter's-eye field that widens toward the bottom, with simple perspective foul lines.
+- Displaying the 150x150 batter image from block memory just left of the zone border.
+- Moving the bat continuously from the stick's center-relative deflection while keeping its center inside the strike zone.
 - Using `btnR` to toggle the horizontal, wood-colored bat between a solid fill and a transparent interior with a gray border.
 
 ## System Architecture
