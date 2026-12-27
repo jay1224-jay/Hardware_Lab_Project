@@ -1,5 +1,5 @@
 module batter #(
-    parameter logic TEST_BALL_ANIMATION = 1'b1
+    parameter logic TEST_BALL_ANIMATION = 1'b0
 ) (
     input  logic       clk,
     input  logic       rst,
@@ -7,12 +7,12 @@ module batter #(
     input  logic       btnL,
     input  logic       btnR,
     input  logic [15:0] sw,
-    input  logic [9:0] ball_x,
-    input  logic [9:0] ball_y,
-    input  logic [10:0] pitch_time_ms,
+    input  logic       pmod_valid_in,
+    input  logic [11:0] pmod_tx_data,
     output logic       JSTK_MOSI,
     output logic       JSTK_SCLK,
     output logic       JSTK_CS,
+    output logic       pmod_ack_out,
     output logic       hsync,
     output logic       vsync,
     output logic [3:0] vgaRed,
@@ -40,6 +40,26 @@ module batter #(
     logic [9:0] source_ball_x;
     logic [9:0] source_ball_y;
     logic [10:0] source_pitch_time_ms;
+    logic        link_rx_start;
+    logic [11:0] link_rx_data;
+    logic [11:0] link_packet_clk;
+    logic        link_packet_toggle;
+    logic        packet_toggle_meta;
+    logic        packet_toggle_sync;
+    logic        packet_toggle_seen;
+    logic        packet_event;
+    logic [11:0] scaled_x_product;
+    logic [11:0] scaled_y_product;
+    logic [11:0] scaled_x_offset;
+    logic [11:0] scaled_y_offset;
+    logic [9:0]  packet_ball_x;
+    logic [9:0]  packet_ball_y;
+    logic [9:0]  received_ball_x;
+    logic [9:0]  received_ball_y;
+    logic [1:0]  received_pitch_type;
+    logic [10:0] received_pitch_time_ms;
+    logic [1:0]  packet_gap_frames;
+    logic        packet_active;
     logic test_frame_end;
     logic [8:0] frame_x;
     logic [7:0] frame_y;
@@ -53,32 +73,99 @@ module batter #(
     logic       scene2_active = 1'b0;
     logic       renderer_hit;
     logic       renderer_miss;
-    logic       btnL_meta;
-    logic       btnL_sync;
     logic       btnL_debounced;
-    logic [19:0] btnL_count;
-    logic       btnR_meta;
-    logic       btnR_sync;
     logic       btnR_debounced;
-    logic [19:0] btnR_count;
-    logic       btnR_pixel_meta;
-    logic       btnR_pixel_sync;
-    logic       btnR_pixel_d;
-    logic       btnL_pixel_meta;
-    logic       btnL_pixel_sync;
-    logic       btnL_pixel_d;
     logic       btnL_deb_one;
     logic       btn_deb_one;
     logic       debug_switch_meta;
     logic       debug_switch_sync;
     logic       frame_debug_mode;
 
-    localparam integer BTN_DEBOUNCE_CYCLES = 1000000;
+    localparam integer BTN_DEBOUNCE_PCLK_CYCLES = 250000;
     localparam integer TEST_INTERMISSION_FRAMES = 180;
     localparam integer TEST_TIME_STEP_MS = 17;
 
     assign test_frame_end = valid && (h_cnt == 10'd639) &&
                             (v_cnt == 10'd479);
+    assign packet_event = packet_toggle_sync != packet_toggle_seen;
+
+    handshake #(
+        .WIDTH(12)
+    ) batter_handshake (
+        .clk(clk),
+        .rst(rst),
+        .tx_start(1'b0),
+        .tx_data(12'd0),
+        .tx_busy(),
+        .pmod_valid(),
+        .pmod_rx_data(),
+        .pmod_ack_in(1'b0),
+        .rx_start(link_rx_start),
+        .rx_data(link_rx_data),
+        .pmod_valid_in(pmod_valid_in),
+        .pmod_tx_data(pmod_tx_data),
+        .pmod_ack_out(pmod_ack_out)
+    );
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            link_packet_clk <= 12'd0;
+            link_packet_toggle <= 1'b0;
+        end else if (link_rx_start) begin
+            link_packet_clk <= link_rx_data;
+            link_packet_toggle <= ~link_packet_toggle;
+        end
+    end
+
+    always_comb begin
+        scaled_x_product = {7'd0, link_packet_clk[9:5]} * 12'd109;
+        scaled_y_product = {7'd0, link_packet_clk[4:0]} * 12'd109;
+        scaled_x_offset = scaled_x_product / 12'd31;
+        scaled_y_offset = scaled_y_product / 12'd31;
+        packet_ball_x = 10'd265 + scaled_x_offset[9:0];
+        packet_ball_y = 10'd220 + scaled_y_offset[9:0];
+    end
+
+    always_ff @(posedge pclk) begin
+        if (rst) begin
+            packet_toggle_meta <= 1'b0;
+            packet_toggle_sync <= 1'b0;
+            packet_toggle_seen <= 1'b0;
+            received_ball_x <= 10'd320;
+            received_ball_y <= 10'd275;
+            received_pitch_type <= 2'd0;
+            received_pitch_time_ms <= 11'd0;
+            packet_gap_frames <= 2'd0;
+            packet_active <= 1'b0;
+        end else begin
+            packet_toggle_meta <= link_packet_toggle;
+            packet_toggle_sync <= packet_toggle_meta;
+
+            if (packet_event) begin
+                packet_toggle_seen <= packet_toggle_sync;
+                received_ball_x <= packet_ball_x;
+                received_ball_y <= packet_ball_y;
+                if (!packet_active ||
+                    (link_packet_clk[11:10] != received_pitch_type))
+                    received_pitch_time_ms <= 11'd0;
+                received_pitch_type <= link_packet_clk[11:10];
+                packet_gap_frames <= 2'd0;
+                packet_active <= 1'b1;
+            end
+
+            if (test_frame_end && packet_active && !packet_event) begin
+                if (packet_gap_frames == 2'd2) begin
+                    received_pitch_time_ms <= 11'd0;
+                    packet_gap_frames <= 2'd0;
+                    packet_active <= 1'b0;
+                end else begin
+                    received_pitch_time_ms <= received_pitch_time_ms +
+                                              TEST_TIME_STEP_MS;
+                    packet_gap_frames <= packet_gap_frames + 2'd1;
+                end
+            end
+        end
+    end
 
     generate
         if (TEST_BALL_ANIMATION) begin : test_ball_source
@@ -182,9 +269,9 @@ module batter #(
             );
         end else begin : live_ball_source
             always_comb begin
-                source_ball_x = ball_x;
-                source_ball_y = ball_y;
-                source_pitch_time_ms = pitch_time_ms;
+                source_ball_x = received_ball_x;
+                source_ball_y = received_ball_y;
+                source_pitch_time_ms = received_pitch_time_ms;
             end
         end
     endgenerate
@@ -205,45 +292,37 @@ module batter #(
         .v_cnt(v_cnt)
     );
 
-    always_ff @(posedge clk) begin
-        if (rst) begin
-            btnL_meta      <= 1'b0;
-            btnL_sync      <= 1'b0;
-            btnL_debounced <= 1'b0;
-            btnL_count     <= '0;
-            btnR_meta      <= 1'b0;
-            btnR_sync      <= 1'b0;
-            btnR_debounced <= 1'b0;
-            btnR_count     <= '0;
-        end else begin
-            btnL_meta <= btnL;
-            btnL_sync <= btnL_meta;
+    debounce #(
+        .STABLE_CYCLES(BTN_DEBOUNCE_PCLK_CYCLES)
+    ) debounce_btnL (
+        .pb_debounced(btnL_debounced),
+        .pb(btnL),
+        .clk(pclk),
+        .reset(rst)
+    );
 
-            if (btnL_sync == btnL_debounced) begin
-                btnL_count <= '0;
-            end else if (btnL_count == BTN_DEBOUNCE_CYCLES - 1) begin
-                btnL_debounced <= btnL_sync;
-                btnL_count <= '0;
-            end else begin
-                btnL_count <= btnL_count + 1'b1;
-            end
+    debounce #(
+        .STABLE_CYCLES(BTN_DEBOUNCE_PCLK_CYCLES)
+    ) debounce_btnR (
+        .pb_debounced(btnR_debounced),
+        .pb(btnR),
+        .clk(pclk),
+        .reset(rst)
+    );
 
-            btnR_meta <= btnR;
-            btnR_sync <= btnR_meta;
+    one_pulse pulse_btnL (
+        .clk(pclk),
+        .reset(rst),
+        .pb_in(btnL_debounced),
+        .pb_out(btnL_deb_one)
+    );
 
-            if (btnR_sync == btnR_debounced) begin
-                btnR_count <= '0;
-            end else if (btnR_count == BTN_DEBOUNCE_CYCLES - 1) begin
-                btnR_debounced <= btnR_sync;
-                btnR_count <= '0;
-            end else begin
-                btnR_count <= btnR_count + 1'b1;
-            end
-        end
-    end
-
-    assign btnL_deb_one = btnL_pixel_sync && !btnL_pixel_d;
-    assign btn_deb_one = btnR_pixel_sync && !btnR_pixel_d;
+    one_pulse pulse_btnR (
+        .clk(pclk),
+        .reset(rst),
+        .pb_in(btnR_debounced),
+        .pb_out(btn_deb_one)
+    );
 
     always_ff @(posedge pclk) begin
         if (rst) begin
@@ -267,12 +346,6 @@ module batter #(
             frame_scene2 <= 1'b0;
             bat_hollow   <= 1'b1;
             frame_bat_hollow <= 1'b1;
-            btnL_pixel_meta <= 1'b0;
-            btnL_pixel_sync <= 1'b0;
-            btnL_pixel_d <= 1'b0;
-            btnR_pixel_meta <= 1'b0;
-            btnR_pixel_sync <= 1'b0;
-            btnR_pixel_d <= 1'b0;
             debug_switch_meta <= 1'b0;
             debug_switch_sync <= 1'b0;
             frame_debug_mode <= 1'b0;
@@ -290,13 +363,6 @@ module batter #(
             ball_y_sync <= ball_y_meta;
             pitch_time_sync <= pitch_time_meta;
             vsync_d      <= vsync;
-            btnL_pixel_meta <= btnL_debounced;
-            btnL_pixel_sync <= btnL_pixel_meta;
-            btnL_pixel_d <= btnL_pixel_sync;
-            btnR_pixel_meta <= btnR_debounced;
-            btnR_pixel_sync <= btnR_pixel_meta;
-            btnR_pixel_d <= btnR_pixel_sync;
-
             if (btnL_deb_one && scene2_active) begin
                 scene2_active <= 1'b0;
                 bat_hollow <= 1'b1;
@@ -326,7 +392,8 @@ module batter #(
     joystick #(
         .ZONE_CENTER_X(320),
         .ZONE_CENTER_Y(275),
-        .ZONE_SIZE(110)
+        .ZONE_SIZE(110),
+        .MOTION_THRESHOLD(18'sd32768)
     ) joystick_inst (
         .clk(clk),
         .reset(rst),

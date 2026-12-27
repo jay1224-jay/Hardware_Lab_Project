@@ -1,7 +1,8 @@
 module joystick #(
     parameter integer ZONE_CENTER_X = 320,
     parameter integer ZONE_CENTER_Y = 360,
-    parameter integer ZONE_SIZE = 160
+    parameter integer ZONE_SIZE = 160,
+    parameter logic signed [17:0] MOTION_THRESHOLD = 18'sd8192
 ) (
     input  logic       clk,       // 100 MHz
     input  logic       reset,     // synchronous, active high
@@ -42,7 +43,6 @@ module joystick #(
     logic signed [17:0] x_motion_sum, y_motion_sum;
 
     localparam logic signed [10:0] DEADZONE = 11'sd20;
-    localparam logic signed [17:0] MOTION_THRESHOLD = 18'sd8192;
     // The joystick position is the bat's top-left corner in half-scale units.
     localparam integer BAT_WIDTH = 160;
     localparam integer BAT_HEIGHT = 32;
