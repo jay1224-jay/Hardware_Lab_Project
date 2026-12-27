@@ -1,4 +1,8 @@
-module joystick (
+module joystick #(
+    parameter integer ZONE_CENTER_X = 320,
+    parameter integer ZONE_CENTER_Y = 360,
+    parameter integer ZONE_SIZE = 160
+) (
     input  logic       clk,       // 100 MHz
     input  logic       reset,     // synchronous, active high
     input  logic       miso,
@@ -37,11 +41,17 @@ module joystick (
 
     localparam logic signed [10:0] DEADZONE = 11'sd20;
     localparam logic signed [17:0] MOTION_THRESHOLD = 18'sd8192;
-    // Keep the bat center inside the 160x160 zone after 2x raster scaling.
-    localparam logic [8:0] X_MIN = 9'd80;
-    localparam logic [8:0] X_MAX = 9'd159;
-    localparam logic [7:0] Y_MIN = 8'd132;
-    localparam logic [7:0] Y_MAX = 8'd211;
+    // The joystick position is the bat's top-left corner in half-scale units.
+    localparam integer BAT_WIDTH = 160;
+    localparam integer BAT_HEIGHT = 32;
+    localparam logic [8:0] X_MIN =
+        (ZONE_CENTER_X - ZONE_SIZE / 2 - BAT_WIDTH / 2 + 1) / 2;
+    localparam logic [8:0] X_MAX =
+        (ZONE_CENTER_X + ZONE_SIZE / 2 - BAT_WIDTH / 2) / 2;
+    localparam logic [7:0] Y_MIN =
+        (ZONE_CENTER_Y - ZONE_SIZE / 2 - BAT_HEIGHT / 2 + 1) / 2;
+    localparam logic [7:0] Y_MAX =
+        (ZONE_CENTER_Y + ZONE_SIZE / 2 - BAT_HEIGHT / 2) / 2;
 
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -139,7 +149,7 @@ module joystick (
     always_ff @(posedge clk) begin
         if (reset) begin
             x_position <= 9'd120;
-            y_position <= 8'd172;
+            y_position <= Y_MIN + ((Y_MAX - Y_MIN) / 2);
             x_motion_acc <= '0;
             y_motion_acc <= '0;
         end else if (frame_ready) begin

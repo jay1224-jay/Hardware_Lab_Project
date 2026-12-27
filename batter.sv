@@ -112,11 +112,11 @@ module batter (
     always_ff @(posedge pclk) begin
         if (rst) begin
             image_x_meta <= 9'd120;
-            image_y_meta <= 8'd172;
+            image_y_meta <= 8'd129;
             image_x_sync <= 9'd120;
-            image_y_sync <= 8'd172;
+            image_y_sync <= 8'd129;
             frame_x      <= 9'd120;
-            frame_y      <= 8'd172;
+            frame_y      <= 8'd129;
             vsync_d      <= 1'b1;
             scene2_active <= 1'b0;
             frame_scene2 <= 1'b0;
@@ -163,7 +163,11 @@ module batter (
         end
     end
 
-    joystick joystick_inst (
+    joystick #(
+        .ZONE_CENTER_X(320),
+        .ZONE_CENTER_Y(275),
+        .ZONE_SIZE(110)
+    ) joystick_inst (
         .clk(clk),
         .reset(rst),
         .miso(JSTK_MISO),
@@ -194,10 +198,10 @@ module batter (
 
     // Bits are up, left, right, down; diagonals light both relevant LEDs.
     always_comb begin
-        LED[0] = image_y_sync < 8'd164;
+        LED[0] = image_y_sync < 8'd121;
         LED[1] = image_x_sync < 9'd112;
         LED[2] = image_x_sync > 9'd128;
-        LED[3] = image_y_sync > 8'd180;
+        LED[3] = image_y_sync > 8'd137;
     end
 
 endmodule
