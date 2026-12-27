@@ -1,0 +1,73 @@
+module batter_collision #(
+    parameter integer BAT_WIDTH = 150,
+    parameter integer BAT_HEIGHT = 15,
+    parameter integer SWING_WINDOW_START_MS = 900,
+    parameter integer SWING_WINDOW_END_MS = 1100,
+    parameter integer MISS_FRAMES = 12
+) (
+    input  logic        pclk,
+    input  logic        reset,
+    input  logic        swing_pulse,
+    input  logic        scene2,
+    input  logic        frame_end,
+    input  logic [9:0]  ball_x,
+    input  logic [9:0]  ball_y,
+    input  logic [3:0]  ball_radius,
+    input  logic [10:0] pitch_time_ms,
+    input  logic [9:0]  bat_x,
+    input  logic [8:0]  bat_y,
+    output logic        hit_pulse,
+    output logic        miss_pulse
+);
+
+    logic ball_hits_bat;
+    logic miss_pending;
+    logic [3:0] miss_frame_count;
+
+    always_comb begin
+        ball_hits_bat = (pitch_time_ms != 0) &&
+                        (ball_x + ball_radius >= bat_x) &&
+                        (ball_x <= bat_x + BAT_WIDTH + ball_radius) &&
+                        (ball_y + ball_radius >= bat_y) &&
+                        (ball_y <= bat_y + BAT_HEIGHT + ball_radius);
+    end
+
+    always_ff @(posedge pclk) begin
+        if (reset) begin
+            hit_pulse <= 1'b0;
+            miss_pulse <= 1'b0;
+            miss_pending <= 1'b0;
+            miss_frame_count <= 4'd0;
+        end else begin
+            hit_pulse <= 1'b0;
+            miss_pulse <= 1'b0;
+
+            if (scene2) begin
+                miss_pending <= 1'b0;
+                miss_frame_count <= 4'd0;
+            end else begin
+                if (swing_pulse && !miss_pending) begin
+                    if (ball_hits_bat &&
+                        (pitch_time_ms >= SWING_WINDOW_START_MS) &&
+                        (pitch_time_ms <= SWING_WINDOW_END_MS))
+                        hit_pulse <= 1'b1;
+                    else begin
+                        miss_pending <= 1'b1;
+                        miss_frame_count <= 4'd0;
+                    end
+                end
+
+                if (miss_pending && frame_end) begin
+                    if (miss_frame_count == MISS_FRAMES - 1) begin
+                        miss_pulse <= 1'b1;
+                        miss_pending <= 1'b0;
+                        miss_frame_count <= 4'd0;
+                    end else begin
+                        miss_frame_count <= miss_frame_count + 1'b1;
+                    end
+                end
+            end
+        end
+    end
+
+endmodule

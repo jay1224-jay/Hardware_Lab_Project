@@ -12,6 +12,9 @@ module vga_render #(
     input  logic        valid,
     input  logic [9:0]  h_cnt,
     input  logic [9:0]  v_cnt,
+    input  logic [9:0]  ball_x,
+    input  logic [9:0]  ball_y,
+    input  logic [10:0] pitch_time_ms,
     input  logic [8:0]  image_x,
     input  logic [7:0]  image_y,
     input  logic        scene2,
@@ -34,15 +37,10 @@ module vga_render #(
     localparam integer ZONE_CENTER_Y = 275;
     localparam integer ZONE_SIZE = 110;
     localparam integer ZONE_BORDER = 4;
-    localparam integer PITCH_START_X = 300;
-    localparam integer PITCH_START_Y = 200;
     localparam integer BALL_RADIUS = 4;
     localparam integer BALL_FLIGHT_START_X = ZONE_CENTER_X;
     localparam integer BALL_FLIGHT_START_Y = ZONE_CENTER_Y;
     localparam integer BALL_FLIGHT_END_X = 500;
-    localparam integer PITCH_DELAY_FRAMES = 180;
-    localparam integer PITCH_TRAVEL_FRAMES = 60;
-    localparam integer SWING_MISS_FRAMES = 12;
 
     logic [9:0] canvas_x;
     logic [8:0] canvas_y;
@@ -59,25 +57,19 @@ module vga_render #(
     logic [9:0] ball_dy;
     logic [9:0] ball_center_x;
     logic [9:0] ball_center_y;
+    logic [3:0] ball_radius;
     logic [3:0] ball_row_half_width;
     logic [7:0] ball_progress = 8'd0;
-    logic [7:0] scene1_frame_count = 8'd0;
-    logic [5:0] pitch_progress = 6'd0;
-    logic miss_pending;
-    logic [3:0] miss_frame_count;
+    logic [20:0] ball_distance_squared;
+    logic [7:0] ball_radius_squared;
     logic [16:0] ball_x_product;
     logic [15:0] ball_curve_product;
-    logic [13:0] pitch_x_product;
-    logic [13:0] pitch_y_product;
     logic [8:0] flight_ball_x;
     logic [8:0] flight_ball_y;
-    logic [9:0] pitch_ball_x;
-    logic [9:0] pitch_ball_y;
     logic in_canvas;
     logic in_ball;
     logic in_hit_image;
     logic zone_border;
-    logic ball_hits_bat;
     logic in_object;
     logic background_valid_q;
     logic hit_image_q;
@@ -85,6 +77,10 @@ module vga_render #(
     logic in_ball_q;
     logic in_object_q;
     logic bat_hollow_q;
+    logic frame_end;
+
+    assign frame_end = valid && (h_cnt == CANVAS_W - 1) &&
+                       (v_cnt == CANVAS_H - 1);
 
     blk_mem_bat_ui batter_background (
         .clka(pclk),
@@ -145,18 +141,35 @@ module vga_render #(
                              {8'd0, (8'd255 - ball_progress)};
         flight_ball_x = BALL_FLIGHT_START_X + ball_x_product[16:8];
         flight_ball_y = BALL_FLIGHT_START_Y - ball_curve_product[14:7];
-        pitch_x_product = {8'd0, pitch_progress} *
-                  (ZONE_CENTER_X - PITCH_START_X);
-        pitch_y_product = {8'd0, pitch_progress} *
-                  (ZONE_CENTER_Y - PITCH_START_Y);
-        pitch_ball_x = PITCH_START_X + (pitch_x_product / 7'd60);
-        pitch_ball_y = PITCH_START_Y + (pitch_y_product / 7'd60);
-        ball_center_x = scene2 ? {1'b0, flight_ball_x} : pitch_ball_x;
-        ball_center_y = scene2 ? {1'b0, flight_ball_y} : pitch_ball_y;
+        ball_center_x = scene2 ? {1'b0, flight_ball_x} : ball_x;
+        ball_center_y = scene2 ? {1'b0, flight_ball_y} : ball_y;
+        ball_radius = BALL_RADIUS;
+        if (!scene2) begin
+            if (pitch_time_ms >= 11'd1000)
+                ball_radius = 4'd12;
+            else if (pitch_time_ms >= 11'd875)
+                ball_radius = 4'd11;
+            else if (pitch_time_ms >= 11'd750)
+                ball_radius = 4'd10;
+            else if (pitch_time_ms >= 11'd625)
+                ball_radius = 4'd9;
+            else if (pitch_time_ms >= 11'd500)
+                ball_radius = 4'd8;
+            else if (pitch_time_ms >= 11'd375)
+                ball_radius = 4'd7;
+            else if (pitch_time_ms >= 11'd250)
+                ball_radius = 4'd6;
+            else if (pitch_time_ms >= 11'd125)
+                ball_radius = 4'd5;
+        end
         ball_dx = (canvas_x >= ball_center_x) ?
                   canvas_x - ball_center_x : ball_center_x - canvas_x;
         ball_dy = (canvas_y >= ball_center_y) ?
                   canvas_y - ball_center_y : ball_center_y - canvas_y;
+        ball_distance_squared =
+            ({11'd0, ball_dx} * {11'd0, ball_dx}) +
+            ({11'd0, ball_dy} * {11'd0, ball_dy});
+        ball_radius_squared = {4'd0, ball_radius} * {4'd0, ball_radius};
         case (ball_dy)
             10'd0: ball_row_half_width = 4'd8;
             10'd1, 10'd2, 10'd3: ball_row_half_width = 4'd7;
@@ -166,16 +179,12 @@ module vga_render #(
             10'd8: ball_row_half_width = 4'd0;
             default: ball_row_half_width = 4'd0;
         endcase
-        in_ball = valid && (ball_dx*ball_dx + ball_dy*ball_dy <= BALL_RADIUS*BALL_RADIUS);
+        in_ball = valid && (scene2 || (pitch_time_ms != 0)) &&
+                  (ball_distance_squared <= {13'd0, ball_radius_squared});
         in_object = (canvas_x >= object_x) &&
                     (canvas_x < object_x + IMAGE_W) &&
                     (canvas_y >= object_y) &&
                     (canvas_y < object_y + IMAGE_H);
-        ball_hits_bat = (ball_center_x + BALL_RADIUS >= object_x) &&
-                        (ball_center_x <= object_x + IMAGE_W + BALL_RADIUS) &&
-                        (ball_center_y + BALL_RADIUS >= object_y) &&
-                        (ball_center_y <= object_y + IMAGE_H + BALL_RADIUS);
-
     end
 
     always_comb begin
@@ -185,14 +194,8 @@ module vga_render #(
     always_ff @(posedge pclk) begin
         if (reset) begin
             ball_progress <= 8'd0;
-            scene1_frame_count <= 8'd0;
-            pitch_progress <= 6'd0;
         end else if (scene2) begin
-            scene1_frame_count <= 8'd0;
-            pitch_progress <= 6'd0;
-
-            if (valid && (h_cnt == CANVAS_W - 1) &&
-                (v_cnt == CANVAS_H - 1) && (ball_progress != 8'hFF)) begin
+            if (frame_end && (ball_progress != 8'hFF)) begin
                 if (ball_progress >= 8'd254)
                     ball_progress <= 8'hFF;
                 else
@@ -200,57 +203,27 @@ module vga_render #(
             end
         end else begin
             ball_progress <= 8'd0;
-
-            if (miss_pulse) begin
-                scene1_frame_count <= 8'd0;
-                pitch_progress <= 6'd0;
-            end else if (valid && (h_cnt == CANVAS_W - 1) &&
-                (v_cnt == CANVAS_H - 1)) begin
-                if (scene1_frame_count < PITCH_DELAY_FRAMES)
-                    scene1_frame_count <= scene1_frame_count + 1'b1;
-                else if (pitch_progress < PITCH_TRAVEL_FRAMES)
-                    pitch_progress <= pitch_progress + 1'b1;
-            end
         end
     end
 
-    always_ff @(posedge pclk) begin
-        if (reset) begin
-            hit_pulse <= 1'b0;
-            miss_pulse <= 1'b0;
-            miss_pending <= 1'b0;
-            miss_frame_count <= 4'd0;
-        end else begin
-            hit_pulse <= 1'b0;
-            miss_pulse <= 1'b0;
-
-            if (scene2) begin
-                miss_pending <= 1'b0;
-                miss_frame_count <= 4'd0;
-            end else begin
-                if (swing_pulse && !miss_pending) begin
-                    if (ball_hits_bat)
-                        hit_pulse <= 1'b1;
-                    else begin
-                        miss_pending <= 1'b1;
-                        miss_frame_count <= 4'd0;
-                    end
-                end
-
-                if (miss_pending && valid &&
-                    (h_cnt == CANVAS_W - 1) &&
-                    (v_cnt == CANVAS_H - 1)) begin
-                    if (miss_frame_count == SWING_MISS_FRAMES - 1) begin
-                        miss_pulse <= 1'b1;
-                        miss_pending <= 1'b0;
-                        miss_frame_count <= 4'd0;
-                    end else begin
-                        miss_frame_count <= miss_frame_count + 1'b1;
-                    end
-                end
-            end
-        end
-    end
+    batter_collision #(
+        .BAT_WIDTH(IMAGE_W),
+        .BAT_HEIGHT(IMAGE_H)
+    ) collision_detector (
+        .pclk(pclk),
+        .reset(reset),
+        .swing_pulse(swing_pulse),
+        .scene2(scene2),
+        .frame_end(frame_end),
+        .ball_x(ball_center_x),
+        .ball_y(ball_center_y),
+        .ball_radius(ball_radius),
+        .pitch_time_ms(pitch_time_ms),
+        .bat_x(object_x),
+        .bat_y(object_y),
+        .hit_pulse(hit_pulse),
+        .miss_pulse(miss_pulse)
+    );
 
     // Align dynamic overlays with the synchronous background BRAM pixel.
     always_ff @(posedge pclk) begin

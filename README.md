@@ -51,10 +51,13 @@ The Batter FPGA is responsible for:
 - Showing the 100x100 pitcher image and a white baseball in the upper half of the VGA scene, with the batting area below.
 - Using `btnL` to return from the hit-flight scene to Scene 1.
 - Rendering a solid-color field whose downward-pointing triangle converges at the center of the strike zone; its white side lines are hidden inside the zone.
-- Moving the scene-one ball toward the strike-zone center after a three-second delay.
+- Rendering the incoming ball at its continuously updated position supplied by the ball-data source.
 - Displaying the 150x150 batter image from block memory just left of the zone border.
 - Moving the bat continuously from the stick's center-relative deflection while keeping its center inside the strike zone.
-- Starting with a hollow bat for positioning; `btnR` swings it solid and checks for a hit. A hit enters Scene 2, while a miss restores the hollow bat and restarts the pitch timer.
+- Receiving the live ball center in 640x480 VGA pixel coordinates and elapsed pitch time in milliseconds. A time of zero means no active pitch; swinging only counts as a hit from 900 through 1100 ms, and other swings count as strikes.
+- Starting with a hollow bat for positioning; `btnR` swings it solid and checks for a hit. A hit enters Scene 2, while a miss restores the hollow bat.
+
+The `batter` module defaults to `TEST_BALL_ANIMATION=1` for FPGA animation testing. It generates a ball flight from (300,195) toward (320,265), grows the ball from radius 4 to 12 pixels as it approaches, advances the pitch time in milliseconds, holds briefly in the hit window, then repeats. Set the parameter to `0` to use the `ball_x`, `ball_y`, and `pitch_time_ms` inputs instead; the upstream source should update the position during flight and clear the time to zero when no pitch is active. The inputs are sampled for display at the VGA frame boundary; the Pmod receiver and pin assignments are not part of this module interface change.
 
 ## System Architecture
 
@@ -95,6 +98,7 @@ The initial implementation focuses on transmitting ball position information fro
 ```text
 .
 ├── batter.sv              # Batter-side game logic
+├── batter_collision.sv    # Timed ball/bat collision and miss detection
 ├── pitcher.sv             # Pitcher-side game logic
 ├── handshake.sv           # PMOD communication and handshake protocol
 ├── trajectory.sv          # Ball movement and trajectory calculation
@@ -103,7 +107,7 @@ The initial implementation focuses on transmitting ball position information fro
 └── README.md
 ```
 
-Additional modules, such as collision detection and game state control, may be introduced as the implementation develops.
+Game state control and other supporting modules may be introduced as the implementation develops.
 
 ## Hardware Requirements
 

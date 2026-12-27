@@ -1,9 +1,14 @@
-module batter (
+module batter #(
+    parameter logic TEST_BALL_ANIMATION = 1'b1
+) (
     input  logic       clk,
     input  logic       rst,
     input  logic       JSTK_MISO,
     input  logic       btnL,
     input  logic       btnR,
+    input  logic [9:0] ball_x,
+    input  logic [9:0] ball_y,
+    input  logic [10:0] pitch_time_ms,
     output logic       JSTK_MOSI,
     output logic       JSTK_SCLK,
     output logic       JSTK_CS,
@@ -25,8 +30,21 @@ module batter (
     logic [7:0] image_y_meta;
     logic [8:0] image_x_sync;
     logic [7:0] image_y_sync;
+    logic [9:0] ball_x_meta;
+    logic [9:0] ball_y_meta;
+    logic [10:0] pitch_time_meta;
+    logic [9:0] ball_x_sync;
+    logic [9:0] ball_y_sync;
+    logic [10:0] pitch_time_sync;
+    logic [9:0] source_ball_x;
+    logic [9:0] source_ball_y;
+    logic [10:0] source_pitch_time_ms;
+    logic test_frame_end;
     logic [8:0] frame_x;
     logic [7:0] frame_y;
+    logic [9:0] frame_ball_x;
+    logic [9:0] frame_ball_y;
+    logic [10:0] frame_pitch_time_ms;
     logic       vsync_d;
     logic       bat_hollow = 1'b1;
     logic       frame_bat_hollow = 1'b1;
@@ -52,6 +70,50 @@ module batter (
     logic       btn_deb_one;
 
     localparam integer BTN_DEBOUNCE_CYCLES = 1000000;
+    localparam integer TEST_FLIGHT_FRAMES = 60;
+    localparam integer TEST_HOLD_END_FRAME = 72;
+    localparam integer TEST_CYCLE_FRAMES = 90;
+
+    assign test_frame_end = valid && (h_cnt == 10'd639) &&
+                            (v_cnt == 10'd479);
+
+    generate
+        if (TEST_BALL_ANIMATION) begin : test_ball_source
+            logic [6:0] frame_count;
+            logic [6:0] flight_frame;
+
+            always_ff @(posedge pclk) begin
+                if (rst)
+                    frame_count <= 7'd0;
+                else if (test_frame_end) begin
+                    if (frame_count == TEST_CYCLE_FRAMES - 1)
+                        frame_count <= 7'd0;
+                    else
+                        frame_count <= frame_count + 7'd1;
+                end
+            end
+
+            always_comb begin
+                flight_frame = (frame_count < TEST_FLIGHT_FRAMES) ?
+                               frame_count : TEST_FLIGHT_FRAMES;
+                source_ball_x = 10'd300 + (flight_frame / 3);
+                source_ball_y = 10'd195 + ((flight_frame * 7) / 6);
+
+                if (frame_count <= TEST_FLIGHT_FRAMES)
+                    source_pitch_time_ms = frame_count * 11'd17;
+                else if (frame_count < TEST_HOLD_END_FRAME)
+                    source_pitch_time_ms = TEST_FLIGHT_FRAMES * 11'd17;
+                else
+                    source_pitch_time_ms = 11'd0;
+            end
+        end else begin : live_ball_source
+            always_comb begin
+                source_ball_x = ball_x;
+                source_ball_y = ball_y;
+                source_pitch_time_ms = pitch_time_ms;
+            end
+        end
+    endgenerate
 
     // Basys3 clock = 100 MHz. n=2 makes clk_div toggle at 25 MHz.
     clock_divider #(.n(2)) pixel_clock (
@@ -115,8 +177,17 @@ module batter (
             image_y_meta <= 8'd129;
             image_x_sync <= 9'd120;
             image_y_sync <= 8'd129;
+            ball_x_meta <= 10'd0;
+            ball_y_meta <= 10'd0;
+            pitch_time_meta <= 11'd0;
+            ball_x_sync <= 10'd0;
+            ball_y_sync <= 10'd0;
+            pitch_time_sync <= 11'd0;
             frame_x      <= 9'd120;
             frame_y      <= 8'd129;
+            frame_ball_x <= 10'd0;
+            frame_ball_y <= 10'd0;
+            frame_pitch_time_ms <= 11'd0;
             vsync_d      <= 1'b1;
             scene2_active <= 1'b0;
             frame_scene2 <= 1'b0;
@@ -133,6 +204,12 @@ module batter (
             image_y_meta <= image_y;
             image_x_sync <= image_x_meta;
             image_y_sync <= image_y_meta;
+            ball_x_meta <= source_ball_x;
+            ball_y_meta <= source_ball_y;
+            pitch_time_meta <= source_pitch_time_ms;
+            ball_x_sync <= ball_x_meta;
+            ball_y_sync <= ball_y_meta;
+            pitch_time_sync <= pitch_time_meta;
             vsync_d      <= vsync;
             btnL_pixel_meta <= btnL_debounced;
             btnL_pixel_sync <= btnL_pixel_meta;
@@ -157,6 +234,9 @@ module batter (
             if (vsync && !vsync_d) begin
                 frame_x <= image_x_sync;
                 frame_y <= image_y_sync;
+                frame_ball_x <= ball_x_sync;
+                frame_ball_y <= ball_y_sync;
+                frame_pitch_time_ms <= pitch_time_sync;
                 frame_scene2 <= scene2_active;
                 frame_bat_hollow <= bat_hollow;
             end
@@ -184,6 +264,9 @@ module batter (
         .valid(valid),
         .h_cnt(h_cnt),
         .v_cnt(v_cnt),
+        .ball_x(frame_ball_x),
+        .ball_y(frame_ball_y),
+        .pitch_time_ms(frame_pitch_time_ms),
         .image_x(frame_x),
         .image_y(frame_y),
         .scene2(frame_scene2),
