@@ -1,0 +1,72 @@
+## Basys 3 rev B .xdc for pitcher_top.sv
+
+# Clock signal (100 MHz)
+set_property PACKAGE_PIN W5 [get_ports clk]
+set_property IOSTANDARD LVCMOS33 [get_ports clk]
+create_clock -period 10.000 -name sys_clk_pin -waveform {0.000 5.000} -add [get_ports clk]
+
+# Switches (目前只用 sw[15] 當 reset)
+# set_property PACKAGE_PIN V17 [get_ports {sw[0]}]
+#    set_property IOSTANDARD LVCMOS33 [get_ports {sw[0]}]
+# set_property PACKAGE_PIN V16 [get_ports {sw[1]}]
+#    set_property IOSTANDARD LVCMOS33 [get_ports {sw[1]}]
+# set_property PACKAGE_PIN W16 [get_ports {sw[2]}]
+#    set_property IOSTANDARD LVCMOS33 [get_ports {sw[2]}]
+set_property PACKAGE_PIN R2 [get_ports rst]
+   set_property IOSTANDARD LVCMOS33 [get_ports rst]
+
+# Buttons (已改用 Pmod JSTK，先註解；若想用 BTNC 當 rst 可改用 U18 並把上方 R2 註解掉)
+# set_property PACKAGE_PIN U18 [get_ports rst]
+#    set_property IOSTANDARD LVCMOS33 [get_ports rst]
+# set_property PACKAGE_PIN T18 [get_ports up]
+#    set_property IOSTANDARD LVCMOS33 [get_ports up]
+# set_property PACKAGE_PIN W19 [get_ports left]
+#    set_property IOSTANDARD LVCMOS33 [get_ports left]
+# set_property PACKAGE_PIN T17 [get_ports right]
+#    set_property IOSTANDARD LVCMOS33 [get_ports right]
+# set_property PACKAGE_PIN U17 [get_ports down]
+#    set_property IOSTANDARD LVCMOS33 [get_ports down]
+
+## Pmod Header JA (Pmod JSTK 搖桿)
+set_property PACKAGE_PIN J1 [get_ports JSTK_CS]
+set_property IOSTANDARD LVCMOS33 [get_ports JSTK_CS]
+set_property PACKAGE_PIN L2 [get_ports JSTK_MOSI]
+set_property IOSTANDARD LVCMOS33 [get_ports JSTK_MOSI]
+set_property PACKAGE_PIN J2 [get_ports JSTK_MISO]
+set_property IOSTANDARD LVCMOS33 [get_ports JSTK_MISO]
+set_property PACKAGE_PIN G2 [get_ports JSTK_SCLK]
+set_property IOSTANDARD LVCMOS33 [get_ports JSTK_SCLK]
+
+## VGA Connector (對齊 pitcher_top.sv 小寫 hsync / vsync)
+set_property PACKAGE_PIN G19 [get_ports {vgaRed[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaRed[0]}]
+set_property PACKAGE_PIN H19 [get_ports {vgaRed[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaRed[1]}]
+set_property PACKAGE_PIN J19 [get_ports {vgaRed[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaRed[2]}]
+set_property PACKAGE_PIN N19 [get_ports {vgaRed[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaRed[3]}]
+set_property PACKAGE_PIN N18 [get_ports {vgaBlue[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaBlue[0]}]
+set_property PACKAGE_PIN L18 [get_ports {vgaBlue[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaBlue[1]}]
+set_property PACKAGE_PIN K18 [get_ports {vgaBlue[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaBlue[2]}]
+set_property PACKAGE_PIN J18 [get_ports {vgaBlue[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaBlue[3]}]
+set_property PACKAGE_PIN J17 [get_ports {vgaGreen[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaGreen[0]}]
+set_property PACKAGE_PIN H17 [get_ports {vgaGreen[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaGreen[1]}]
+set_property PACKAGE_PIN G17 [get_ports {vgaGreen[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaGreen[2]}]
+set_property PACKAGE_PIN D17 [get_ports {vgaGreen[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaGreen[3]}]
+set_property PACKAGE_PIN P19 [get_ports hsync]
+set_property IOSTANDARD LVCMOS33 [get_ports hsync]
+set_property PACKAGE_PIN R19 [get_ports vsync]
+set_property IOSTANDARD LVCMOS33 [get_ports vsync]
+
+## Configuration options
+set_property CONFIG_VOLTAGE 3.3 [current_design]
+set_property CFGBVS VCCO [current_design]
