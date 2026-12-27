@@ -13,6 +13,7 @@ module vga_render_live_test;
     logic [8:0] image_x = 9'd120;
     logic [7:0] image_y = 8'd129;
     logic scene2 = 1'b0;
+    logic debug_mode = 1'b0;
     logic swing_pulse = 1'b0;
     logic bat_hollow = 1'b1;
     logic hit_pulse;
@@ -33,6 +34,7 @@ module vga_render_live_test;
         .image_x(image_x),
         .image_y(image_y),
         .scene2(scene2),
+        .debug_mode(debug_mode),
         .swing_pulse(swing_pulse),
         .bat_hollow(bat_hollow),
         .hit_pulse(hit_pulse),
@@ -51,6 +53,7 @@ module vga_render_live_test;
             h_cnt = 10'd0;
             v_cnt = 10'd0;
             scene2 = 1'b0;
+            debug_mode = 1'b0;
             repeat (2) @(posedge pclk);
             @(negedge pclk);
             reset = 1'b0;
@@ -209,6 +212,59 @@ module vga_render_live_test;
         #1;
         if ({vga_r, vga_g, vga_b} == 12'hFFF)
             $fatal(1, "ball should be hidden when pitch time is zero");
+
+        reset_dut();
+        @(negedge pclk);
+        debug_mode = 1'b1;
+        valid = 1'b1;
+        pitch_time_ms = 11'd1000;
+        h_cnt = ball_x;
+        v_cnt = ball_y;
+        @(posedge pclk);
+        #1;
+        if ({vga_r, vga_g, vga_b} !== 12'hF00)
+            $fatal(1, "debug mode should color an in-window ball red");
+
+        @(negedge pclk);
+        pitch_time_ms = 11'd899;
+        h_cnt = ball_x;
+        v_cnt = ball_y;
+        @(posedge pclk);
+        #1;
+        if ({vga_r, vga_g, vga_b} !== 12'hFFF)
+            $fatal(1, "debug mode should keep an out-of-window ball white");
+
+        @(negedge pclk);
+        pitch_time_ms = 11'd1000;
+        h_cnt = 10'd240;
+        v_cnt = 10'd258;
+        @(posedge pclk);
+        #1;
+        if ({vga_r, vga_g, vga_b} !== 12'h0F0)
+            $fatal(1, "debug mode should outline the hittable bat section");
+
+        @(negedge pclk);
+        h_cnt = 10'd336;
+        v_cnt = 10'd265;
+        @(posedge pclk);
+        #1;
+        if ({vga_r, vga_g, vga_b} !== 12'h0F0)
+            $fatal(1, "debug mode should mark the live ball position");
+
+        reset_dut();
+        @(negedge pclk);
+        debug_mode = 1'b1;
+        scene2 = 1'b1;
+        for (frame = 0; frame < 10; frame = frame + 1)
+            tick_frame_end();
+        if (dut.trajectory_trace_count < 5'd2)
+            $fatal(1, "debug mode should collect Scene 2 trajectory samples");
+        @(negedge pclk);
+        h_cnt = dut.trajectory_trace_x[0];
+        v_cnt = dut.trajectory_trace_y[0];
+        #1;
+        if (!dut.in_debug_path_trace)
+            $fatal(1, "debug mode should render the Scene 2 trajectory trace");
 
         reset_dut();
         @(negedge pclk);

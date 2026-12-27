@@ -175,7 +175,7 @@ module pitcher_top (
     );
 
     // ==========================================
-    // 4. 投球軌跡運算 (trajectory.sv)
+    // 4. 投球軌跡運算
     // ==========================================
     // 當 pitcher 進入 STATE_WAIT (3'd4) 時發出 1-cycle pitch_start 脈衝
     logic [2:0] prev_state;
@@ -186,35 +186,24 @@ module pitcher_top (
     logic pitch_start;
     assign pitch_start = (UI_state == 3'd4) && (prev_state != 3'd4);
 
-    // 投球飛行狀態
-    logic pitch_active, pitch_done, fly_done;
-    always_ff @(posedge clk) begin
-        if (rst || pitch_done) pitch_active <= 1'b0;
-        else if (pitch_start)  pitch_active <= 1'b1;
-    end
+    logic pitch_active, pitch_done;
 
     logic signed [10:0] ball_x, ball_y;
-    logic        [5:0]  ball_r, pitch_t;
+    logic        [5:0]  ball_r;
 
-    trajectory u_trajectory (
+    trajectory_pitcher u_trajectory (
         .clk          (clk),
         .rst          (rst),
-        .tick_60hz    (tick_60hz),
-        .is_pitcher   (1'b1),        // 投手視角：球由大變小
-        .pitch_active (pitch_active),
+        .frame_tick   (tick_60hz),
         .pitch_start  (pitch_start),
-        .hit_active   (1'b0),        // 單板測試先測投球
-        .hit_start    (1'b0),
         .pitch_type   (pitch_type),
         .aim_x        (aim_x),
         .aim_y        (aim_y),
-        .zone         (zone),
         .ball_x       (ball_x),
         .ball_y       (ball_y),
         .ball_r       (ball_r),
-        .pitch_t      (pitch_t),
-        .pitch_done   (pitch_done),
-        .fly_done     (fly_done)
+        .pitch_active (pitch_active),
+        .pitch_done   (pitch_done)
     );
 
     // 單板測試：球到本壘板 (pitch_done) 就模擬回傳好球 (RESULT_STRIKE=1)

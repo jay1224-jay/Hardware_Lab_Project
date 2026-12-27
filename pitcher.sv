@@ -16,7 +16,7 @@ module pitcher (
     
     input  logic        rx_start,
     input  logic [11:0] rx_data,
-    //vga.sv / trajectory.sv
+    //vga.sv / trajectory_pitcher.sv
     output logic [2:0]  UI_state,     //VGA根據投手狀態切換畫面
     output logic [1:0]  pitch_type,   //0: 直球、1: 曲球、2: 指叉球、3: 伸卡球
     output logic [4:0]  aim_x,
