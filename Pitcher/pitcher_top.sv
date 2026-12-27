@@ -1,6 +1,9 @@
 module top_pitch_vga (
     input  logic        clk,        // 100MHz (W5)
-    input  logic        rst,        
+    input  logic        rst,        // Reset
+
+    input  logic        btnR,       // 確定球路 & 確定投球位置 (T17)
+    input  logic        btnL,       // 取消重選 (W19)
 
     input  logic        JSTK_MISO,
     output logic        JSTK_MOSI,
@@ -13,15 +16,7 @@ module top_pitch_vga (
     output logic        vsync,
     output logic [3:0]  vga_r,
     output logic [3:0]  vga_g,
-    output logic [3:0]  vga_b,
-
-    output logic       pmod_valid_out,
-    output logic [7:0] pmod_data_out,
-    input  logic       pmod_ack_in,
-    // 如果打者之後要回傳結果，再保留以下接收腳
-    input  logic       pmod_valid_in,
-    input  logic [7:0] pmod_data_in,
-    output logic       pmod_ack_out
+    output logic [3:0]  vga_b
 );
     // 1. 除頻 100MHz -> 25MHz
     logic [1:0] div_cnt = 2'd0;
@@ -37,87 +32,6 @@ module top_pitch_vga (
     logic [9:0] jstk_x_axis;
     logic [7:0] jstk_y_axis;
     logic [7:0] jstk_btn;
-
-    logic       hs_tx_start, hs_tx_busy;
-    logic [7:0] hs_tx_data;
-    logic       hs_rx_start;
-    logic [7:0] hs_rx_data;
-
-    handshake #(.WIDTH(8)) u_handshake (
-        .clk           (clk_25m),      // 建議用同一個 clock 域 (25MHz)
-        .rst           (rst),
-        .tx_start      (hs_tx_start),
-        .tx_data       (hs_tx_data),
-        .tx_busy       (hs_tx_busy),
-        .pmod_valid    (pmod_valid_out),
-        .pmod_rx_data  (pmod_data_out),
-        .pmod_ack_in   (pmod_ack_in),
-        .rx_start      (hs_rx_start),
-        .rx_data       (hs_rx_data),
-        .pmod_valid_in (pmod_valid_in),
-        .pmod_tx_data  (pmod_data_in),
-        .pmod_ack_out  (pmod_ack_out)
-    );
-
-    // 雙封包發送狀態機
-    typedef enum logic [1:0] {
-        PKT_IDLE,
-        PKT_SEND_0,
-        PKT_WAIT_0,
-        PKT_SEND_1
-    } pkt_state_t;
-
-    pkt_state_t pkt_state;
-    logic [1:0] latch_type;
-    logic [4:0] latch_x, latch_y;
-
-    always_ff @(posedge clk_25m) begin
-        if (rst) begin
-            pkt_state   <= PKT_IDLE;
-            hs_tx_start <= 1'b0;
-            hs_tx_data  <= 8'd0;
-            latch_type  <= 2'd0;
-            latch_x     <= 5'd0;
-            latch_y     <= 5'd0;
-        end else begin
-            hs_tx_start <= 1'b0; // 預設只拉高 1 拍
-
-            case (pkt_state)
-                PKT_IDLE: begin
-                    if (pitch_start) begin
-                        // 鎖存這一球的資料，避免發送途中變動
-                        latch_type <= pitch_type;
-                        latch_x    <= aim_x;
-                        latch_y    <= aim_y;
-                        pkt_state  <= PKT_SEND_0;
-                    end
-                end
-
-                PKT_SEND_0: begin
-                    if (!hs_tx_busy) begin
-                        hs_tx_data  <= {1'b0, latch_type, latch_x};
-                        hs_tx_start <= 1'b1;
-                        pkt_state   <= PKT_WAIT_0;
-                    end
-                end
-
-                PKT_WAIT_0: begin
-                    // 等第 1 包送完且不再 busy
-                    if (!hs_tx_busy && !hs_tx_start) begin
-                        pkt_state <= PKT_SEND_1;
-                    end
-                end
-
-                PKT_SEND_1: begin
-                    if (!hs_tx_busy) begin
-                        hs_tx_data  <= {1'b1, 2'b00, latch_y};
-                        hs_tx_start <= 1'b1;
-                        pkt_state   <= PKT_IDLE;
-                    end
-                end
-            endcase
-        end
-    end
 
     joystick u_joystick (
         .clk        (clk),
@@ -157,35 +71,49 @@ module top_pitch_vga (
         end
     end
 
-    // 板機鍵除彈跳與上升沿偵測（25MHz 域）
-    logic enter;
-    logic btn_meta, btn_sync, btn_debounced, btn_prev;
-    logic [18:0] btn_count;
+    // btnR、btnL 除彈跳與上升沿偵測（25MHz 域）
     localparam integer BTN_DEBOUNCE_CYCLES = 250_000;
+
+    logic btn_r_pulse, btn_l_pulse;
+    logic br_meta, br_sync, br_deb, br_prev;
+    logic [18:0] br_count;
+    logic bl_meta, bl_sync, bl_deb, bl_prev;
+    logic [18:0] bl_count;
 
     always_ff @(posedge clk_25m) begin
         if (rst) begin
-            btn_meta      <= 1'b0;
-            btn_sync      <= 1'b0;
-            btn_debounced <= 1'b0;
-            btn_prev      <= 1'b0;
-            btn_count     <= 19'd0;
+            br_meta <= 1'b0; br_sync <= 1'b0; br_deb <= 1'b0; br_prev <= 1'b0; br_count <= 19'd0;
+            bl_meta <= 1'b0; bl_sync <= 1'b0; bl_deb <= 1'b0; bl_prev <= 1'b0; bl_count <= 19'd0;
         end else begin
-            btn_meta <= jstk_btn[0];
-            btn_sync <= btn_meta;
-            btn_prev <= btn_debounced;
-
-            if (btn_sync == btn_debounced) begin
-                btn_count <= 19'd0;
-            end else if (btn_count == BTN_DEBOUNCE_CYCLES - 1) begin
-                btn_debounced <= btn_sync;
-                btn_count     <= 19'd0;
+            // btnR (確定球路 & 鎖定位置投球)
+            br_meta <= btnR;
+            br_sync <= br_meta;
+            br_prev <= br_deb;
+            if (br_sync == br_deb) begin
+                br_count <= 19'd0;
+            end else if (br_count == BTN_DEBOUNCE_CYCLES - 1) begin
+                br_deb   <= br_sync;
+                br_count <= 19'd0;
             end else begin
-                btn_count <= btn_count + 19'd1;
+                br_count <= br_count + 19'd1;
+            end
+
+            // btnL (取消)
+            bl_meta <= btnL;
+            bl_sync <= bl_meta;
+            bl_prev <= bl_deb;
+            if (bl_sync == bl_deb) begin
+                bl_count <= 19'd0;
+            end else if (bl_count == BTN_DEBOUNCE_CYCLES - 1) begin
+                bl_deb   <= bl_sync;
+                bl_count <= 19'd0;
+            end else begin
+                bl_count <= bl_count + 19'd1;
             end
         end
     end
-    assign enter = btn_debounced && !btn_prev;
+    assign btn_r_pulse = br_deb && !br_prev;
+    assign btn_l_pulse = bl_deb && !bl_prev;
 
     // 3. VGA 時序控制
     logic       hsync_raw, vsync_raw;
@@ -203,7 +131,6 @@ module top_pitch_vga (
         .frame_tick (frame_tick)
     );
 
-    // 將 hsync / vsync 延遲 1 拍，與 renderer 內的 BRAM 輸出對齊
     always_ff @(posedge clk_25m) begin
         if (rst) begin
             hsync <= 1'b1;
@@ -218,6 +145,7 @@ module top_pitch_vga (
     logic [1:0] pitch_type;
     logic [4:0] aim_x, aim_y;
     logic       pitch_start, pitch_done;
+    logic [2:0] pitch_state;
 
     pitcher_test u_pitcher (
         .clk         (clk_25m),
@@ -227,48 +155,30 @@ module top_pitch_vga (
         .down        (down),
         .left        (left),
         .right       (right),
-        .enter       (enter),
+        .enter       (btn_r_pulse), // 同樣用 btnR 確認投球位置
+        .btn_confirm (btn_r_pulse), // 用 btnR 確認球路
+        .btn_cancel  (btn_l_pulse), // 用 btnL 取消重選
         .pitch_done  (pitch_done),
         .pitch_type  (pitch_type),
         .aim_x       (aim_x),
         .aim_y       (aim_y),
         .pitch_start (pitch_start),
+        .state_out   (pitch_state),
         .LED         (LED)
     );
 
-<<<<<<< HEAD
-    // 5. 軌跡計算
+    // 5. 軌跡計算（含紅點軌跡紀錄）
     logic signed [10:0] ball_x, ball_y;
     logic [5:0]         ball_r;
     logic               pitch_active;
+    logic signed [10:0] trail_x [0:15];
+    logic signed [10:0] trail_y [0:15];
+    logic [15:0]        trail_valid;
 
     trajectory_test u_traj (
         .clk          (clk_25m),
         .rst          (rst),
         .frame_tick   (frame_tick),
-=======
-    // ==========================================
-    // 4. 投球軌跡運算
-    // ==========================================
-    // 當 pitcher 進入 STATE_WAIT (3'd4) 時發出 1-cycle pitch_start 脈衝
-    logic [2:0] prev_state;
-    always_ff @(posedge clk) begin
-        if (rst) prev_state <= 3'd0;
-        else     prev_state <= UI_state;
-    end
-    logic pitch_start;
-    assign pitch_start = (UI_state == 3'd4) && (prev_state != 3'd4);
-
-    logic pitch_active, pitch_done;
-
-    logic signed [10:0] ball_x, ball_y;
-    logic        [5:0]  ball_r;
-
-    trajectory_pitcher u_trajectory (
-        .clk          (clk),
-        .rst          (rst),
-        .frame_tick   (tick_60hz),
->>>>>>> 16d5ff891b5e9d03b82b09ab572cf96b7ac6811f
         .pitch_start  (pitch_start),
         .pitch_type   (pitch_type),
         .aim_x        (aim_x),
@@ -277,25 +187,48 @@ module top_pitch_vga (
         .ball_y       (ball_y),
         .ball_r       (ball_r),
         .pitch_active (pitch_active),
-        .pitch_done   (pitch_done)
+        .pitch_done   (pitch_done),
+        .trail_x      (trail_x),
+        .trail_y      (trail_y),
+        .trail_valid  (trail_valid)
     );
 
-    // 6. 畫面渲染
+    // 6. 畫面渲染（預設 0:0、一二壘有人、1 壞球 / 1 好球 / 1 出局）
+    logic [3:0] away_score = 4'd0;
+    logic [3:0] home_score = 4'd0;
+    logic [1:0] sb_balls   = 2'd1;   // B: 1 綠 2 白
+    logic [1:0] sb_strikes = 2'd1;   // S: 1 黃 1 白
+    logic [1:0] sb_outs    = 2'd1;   // O: 1 紅 1 白
+    logic [2:0] sb_bases   = 3'b011; // {3B, 2B, 1B}，一二壘紅、三壘白
+
     renderer u_render (
         .clk_25m      (clk_25m),
+        .rst          (rst),
+        .frame_tick   (frame_tick),
         .video_on     (video_on),
         .px           (px),
         .py           (py),
+        .pitch_type   (pitch_type),
         .aim_x        (aim_x),
         .aim_y        (aim_y),
         .ball_x       (ball_x),
         .ball_y       (ball_y),
-        .ball_r       (ball_r), 
-        .pitch_active (pitch_active), 
-        .vga_r        (vga_r), 
-        .vga_g        (vga_g), 
-        .vga_b        (vga_b) 
-    ); 
+        .ball_r       (ball_r),
+        .pitch_active (pitch_active),
+        .pitch_state  (pitch_state),
+        .trail_x      (trail_x),
+        .trail_y      (trail_y),
+        .trail_valid  (trail_valid),
+        .away_score   (away_score),
+        .home_score   (home_score),
+        .balls        (sb_balls),
+        .strikes      (sb_strikes),
+        .outs         (sb_outs),
+        .bases        (sb_bases),
+        .vga_r        (vga_r),
+        .vga_g        (vga_g),
+        .vga_b        (vga_b)
+    );
 endmodule
 
 module vga_sync (

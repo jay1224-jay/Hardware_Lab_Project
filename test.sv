@@ -1,8 +1,9 @@
-`timescale 1ns / 1ps
-
 module top_pitch_vga (
     input  logic        clk,        // 100MHz (W5)
     input  logic        rst,        // Reset
+
+    input  logic        btnR,       // 確定球路 & 確定投球位置 (T17)
+    input  logic        btnL,       // 取消重選 (W19)
 
     input  logic        JSTK_MISO,
     output logic        JSTK_MOSI,
@@ -70,35 +71,49 @@ module top_pitch_vga (
         end
     end
 
-    // 板機鍵除彈跳與上升沿偵測（25MHz 域）
-    logic enter;
-    logic btn_meta, btn_sync, btn_debounced, btn_prev;
-    logic [18:0] btn_count;
+    // btnR、btnL 除彈跳與上升沿偵測（25MHz 域）
     localparam integer BTN_DEBOUNCE_CYCLES = 250_000;
+
+    logic btn_r_pulse, btn_l_pulse;
+    logic br_meta, br_sync, br_deb, br_prev;
+    logic [18:0] br_count;
+    logic bl_meta, bl_sync, bl_deb, bl_prev;
+    logic [18:0] bl_count;
 
     always_ff @(posedge clk_25m) begin
         if (rst) begin
-            btn_meta      <= 1'b0;
-            btn_sync      <= 1'b0;
-            btn_debounced <= 1'b0;
-            btn_prev      <= 1'b0;
-            btn_count     <= 19'd0;
+            br_meta <= 1'b0; br_sync <= 1'b0; br_deb <= 1'b0; br_prev <= 1'b0; br_count <= 19'd0;
+            bl_meta <= 1'b0; bl_sync <= 1'b0; bl_deb <= 1'b0; bl_prev <= 1'b0; bl_count <= 19'd0;
         end else begin
-            btn_meta <= jstk_btn[0];
-            btn_sync <= btn_meta;
-            btn_prev <= btn_debounced;
-
-            if (btn_sync == btn_debounced) begin
-                btn_count <= 19'd0;
-            end else if (btn_count == BTN_DEBOUNCE_CYCLES - 1) begin
-                btn_debounced <= btn_sync;
-                btn_count     <= 19'd0;
+            // btnR (確定球路 & 鎖定位置投球)
+            br_meta <= btnR;
+            br_sync <= br_meta;
+            br_prev <= br_deb;
+            if (br_sync == br_deb) begin
+                br_count <= 19'd0;
+            end else if (br_count == BTN_DEBOUNCE_CYCLES - 1) begin
+                br_deb   <= br_sync;
+                br_count <= 19'd0;
             end else begin
-                btn_count <= btn_count + 19'd1;
+                br_count <= br_count + 19'd1;
+            end
+
+            // btnL (取消)
+            bl_meta <= btnL;
+            bl_sync <= bl_meta;
+            bl_prev <= bl_deb;
+            if (bl_sync == bl_deb) begin
+                bl_count <= 19'd0;
+            end else if (bl_count == BTN_DEBOUNCE_CYCLES - 1) begin
+                bl_deb   <= bl_sync;
+                bl_count <= 19'd0;
+            end else begin
+                bl_count <= bl_count + 19'd1;
             end
         end
     end
-    assign enter = btn_debounced && !btn_prev;
+    assign btn_r_pulse = br_deb && !br_prev;
+    assign btn_l_pulse = bl_deb && !bl_prev;
 
     // 3. VGA 時序控制
     logic       hsync_raw, vsync_raw;
@@ -116,7 +131,6 @@ module top_pitch_vga (
         .frame_tick (frame_tick)
     );
 
-    // 將 hsync / vsync 延遲 1 拍，與 renderer 內的 BRAM 輸出對齊
     always_ff @(posedge clk_25m) begin
         if (rst) begin
             hsync <= 1'b1;
@@ -131,6 +145,7 @@ module top_pitch_vga (
     logic [1:0] pitch_type;
     logic [4:0] aim_x, aim_y;
     logic       pitch_start, pitch_done;
+    logic [2:0] pitch_state;
 
     pitcher_test u_pitcher (
         .clk         (clk_25m),
@@ -140,19 +155,25 @@ module top_pitch_vga (
         .down        (down),
         .left        (left),
         .right       (right),
-        .enter       (enter),
+        .enter       (btn_r_pulse), // 同樣用 btnR 確認投球位置
+        .btn_confirm (btn_r_pulse), // 用 btnR 確認球路
+        .btn_cancel  (btn_l_pulse), // 用 btnL 取消重選
         .pitch_done  (pitch_done),
         .pitch_type  (pitch_type),
         .aim_x       (aim_x),
         .aim_y       (aim_y),
         .pitch_start (pitch_start),
+        .state_out   (pitch_state),
         .LED         (LED)
     );
 
-    // 5. 軌跡計算
+    // 5. 軌跡計算（含紅點軌跡紀錄）
     logic signed [10:0] ball_x, ball_y;
     logic [5:0]         ball_r;
     logic               pitch_active;
+    logic signed [10:0] trail_x [0:15];
+    logic signed [10:0] trail_y [0:15];
+    logic [15:0]        trail_valid;
 
     trajectory_test u_traj (
         .clk          (clk_25m),
@@ -166,21 +187,44 @@ module top_pitch_vga (
         .ball_y       (ball_y),
         .ball_r       (ball_r),
         .pitch_active (pitch_active),
-        .pitch_done   (pitch_done)
+        .pitch_done   (pitch_done),
+        .trail_x      (trail_x),
+        .trail_y      (trail_y),
+        .trail_valid  (trail_valid)
     );
 
-    // 6. 畫面渲染
+    // 6. 畫面渲染（預設 0:0、一二壘有人、1 壞球 / 1 好球 / 1 出局）
+    logic [3:0] away_score = 4'd0;
+    logic [3:0] home_score = 4'd0;
+    logic [1:0] sb_balls   = 2'd1;   // B: 1 綠 2 白
+    logic [1:0] sb_strikes = 2'd1;   // S: 1 黃 1 白
+    logic [1:0] sb_outs    = 2'd1;   // O: 1 紅 1 白
+    logic [2:0] sb_bases   = 3'b011; // {3B, 2B, 1B}，一二壘紅、三壘白
+
     renderer u_render (
         .clk_25m      (clk_25m),
+        .rst          (rst),
+        .frame_tick   (frame_tick),
         .video_on     (video_on),
         .px           (px),
         .py           (py),
+        .pitch_type   (pitch_type),
         .aim_x        (aim_x),
         .aim_y        (aim_y),
         .ball_x       (ball_x),
         .ball_y       (ball_y),
         .ball_r       (ball_r),
         .pitch_active (pitch_active),
+        .pitch_state  (pitch_state),
+        .trail_x      (trail_x),
+        .trail_y      (trail_y),
+        .trail_valid  (trail_valid),
+        .away_score   (away_score),
+        .home_score   (home_score),
+        .balls        (sb_balls),
+        .strikes      (sb_strikes),
+        .outs         (sb_outs),
+        .bases        (sb_bases),
         .vga_r        (vga_r),
         .vga_g        (vga_g),
         .vga_b        (vga_b)
@@ -245,7 +289,9 @@ module pitcher_test (
     input  logic        down,
     input  logic        left,
     input  logic        right,
-    input  logic        enter,
+    input  logic        enter,       // btnR：確定投球位置
+    input  logic        btn_confirm, // btnR：確定球路
+    input  logic        btn_cancel,  // btnL：取消重選
 
     input  logic        pitch_done,
 
@@ -253,12 +299,14 @@ module pitcher_test (
     output logic [4:0]  aim_x,
     output logic [4:0]  aim_y,
     output logic        pitch_start,
+    output logic [2:0]  state_out,
     output logic [15:0] LED
 );
-    localparam logic [2:0] STATE_TYPE = 3'd0;
-    localparam logic [2:0] STATE_AIM  = 3'd1;
-    localparam logic [2:0] STATE_SEND = 3'd2;
-    localparam logic [2:0] STATE_WAIT = 3'd3;
+    localparam logic [2:0] STATE_TYPE    = 3'd0;
+    localparam logic [2:0] STATE_AIM     = 3'd1;
+    localparam logic [2:0] STATE_SEND    = 3'd2;
+    localparam logic [2:0] STATE_WAIT    = 3'd3;
+    localparam logic [2:0] STATE_CONFIRM = 3'd4;
 
     localparam logic [1:0] PITCH_4SEAM  = 2'd0;
     localparam logic [1:0] PITCH_CURVE  = 2'd1;
@@ -284,39 +332,44 @@ module pitcher_test (
 
             case (state)
                 STATE_TYPE: begin
-                    LED[3:0]  <= 4'b0001;
+                    LED[4:0]  <= 5'b00001;
                     done_seen <= 1'b0;
                     aim_div   <= 3'd0;
 
                     if (up) begin
                         pitch_type <= PITCH_4SEAM;
                         LED[15:12] <= 4'b0001;
-                        aim_x      <= 5'd16;
-                        aim_y      <= 5'd16;
-                        state      <= STATE_AIM;
+                        state      <= STATE_CONFIRM;
                     end else if (left) begin
                         pitch_type <= PITCH_CURVE;
                         LED[15:12] <= 4'b0010;
-                        aim_x      <= 5'd16;
-                        aim_y      <= 5'd16;
-                        state      <= STATE_AIM;
+                        state      <= STATE_CONFIRM;
                     end else if (down) begin
                         pitch_type <= PITCH_SPLIT;
                         LED[15:12] <= 4'b0100;
-                        aim_x      <= 5'd16;
-                        aim_y      <= 5'd16;
-                        state      <= STATE_AIM;
+                        state      <= STATE_CONFIRM;
                     end else if (right) begin
                         pitch_type <= PITCH_SINKER;
                         LED[15:12] <= 4'b1000;
-                        aim_x      <= 5'd16;
-                        aim_y      <= 5'd16;
-                        state      <= STATE_AIM;
+                        state      <= STATE_CONFIRM;
+                    end
+                end
+
+                STATE_CONFIRM: begin
+                    LED[4:0] <= 5'b10000;
+
+                    if (btn_confirm) begin
+                        aim_x <= 5'd16;
+                        aim_y <= 5'd16;
+                        state <= STATE_AIM;
+                    end else if (btn_cancel) begin
+                        LED[15:12] <= 4'b0000;
+                        state      <= STATE_TYPE;
                     end
                 end
 
                 STATE_AIM: begin
-                    LED[3:0] <= 4'b0010;
+                    LED[4:0] <= 5'b00010;
 
                     if (tick_60hz) begin
                         if (aim_div == 3'd5) begin
@@ -336,14 +389,14 @@ module pitcher_test (
                 end
 
                 STATE_SEND: begin
-                    LED[3:0]    <= 4'b0100;
+                    LED[4:0]    <= 5'b00100;
                     pitch_start <= 1'b1;
                     done_seen   <= 1'b0;
                     state       <= STATE_WAIT;
                 end
 
                 STATE_WAIT: begin
-                    LED[3:0] <= 4'b1000;
+                    LED[4:0] <= 5'b01000;
                     if (pitch_done) begin
                         done_seen <= 1'b1;
                     end
@@ -357,6 +410,8 @@ module pitcher_test (
             endcase
         end
     end
+
+    assign state_out = state;
 endmodule
 
 module trajectory_test (
@@ -373,20 +428,26 @@ module trajectory_test (
     output logic signed [10:0] ball_y,
     output logic [5:0]         ball_r,
     output logic               pitch_active,
-    output logic               pitch_done
+    output logic               pitch_done,
+
+    // 軌跡紅點陣列（最多 16 個點）
+    output logic signed [10:0] trail_x [0:15],
+    output logic signed [10:0] trail_y [0:15],
+    output logic [15:0]        trail_valid
 );
     parameter integer PITCH_FRAMES = 64;
 
-    parameter signed [10:0] PITCH_START_X = 11'sd178;
-    parameter signed [10:0] PITCH_START_Y = 11'sd192;
+    // 調整出手點：往中間移動、位置拉高，減少變化球往上飄的視覺錯覺
+    parameter signed [10:0] PITCH_START_X = 11'sd230;
+    parameter signed [10:0] PITCH_START_Y = 11'sd145;
 
     localparam signed [10:0] ZONE_CX = 11'sd367;
     localparam signed [10:0] ZONE_CY = 11'sd250;
 
     localparam logic [1:0] PITCH_4SEAM  = 2'd0;
-    localparam logic [1:0] PITCH_CURVE  = 2'd1; // 滑球（左下斜向急墜）
-    localparam logic [1:0] PITCH_SPLIT  = 2'd2; // 指叉球（垂直急墜）
-    localparam logic [1:0] PITCH_SINKER = 2'd3; // 伸卡球（右下斜向急墜）
+    localparam logic [1:0] PITCH_CURVE  = 2'd1;
+    localparam logic [1:0] PITCH_SPLIT  = 2'd2;
+    localparam logic [1:0] PITCH_SINKER = 2'd3;
 
     logic [6:0]         frame_cnt;
     logic signed [10:0] target_x, target_y;
@@ -396,11 +457,13 @@ module trajectory_test (
     logic signed [23:0] split_drop;
     logic signed [18:0] dx, dy;
 
-    always_comb begin
-        target_x = ZONE_CX + (($signed({1'b0, aim_x}) - 11'sd16) <<< 1);
-        target_y = ZONE_CY + (($signed({1'b0, aim_y}) - 11'sd16) <<< 1);
+    integer i;
 
-        // 晚期急墜因子：t^2 * (64 - t)
+    always_comb begin
+        // <<< 2 (乘以 4)，可投到好球帶外約 2~3 顆球的壞球範圍
+        target_x = ZONE_CX + (($signed({1'b0, aim_x}) - 11'sd16) <<< 2);
+        target_y = ZONE_CY + (($signed({1'b0, aim_y}) - 11'sd16) <<< 2);
+
         split_drop = $signed({1'b0, frame_cnt}) * $signed({1'b0, frame_cnt}) * $signed(7'd64 - frame_cnt);
 
         break_x = 11'sd0;
@@ -411,18 +474,15 @@ module trajectory_test (
                 break_y = 11'sd0;
             end
             PITCH_CURVE: begin
-                // 滑球：中段偏右上，最後往「左下」斜線急墜進準心
-                break_x =  (split_drop >>> 11);
+                break_x =  (split_drop >>> 10);
                 break_y = -(split_drop >>> 11);
             end
             PITCH_SPLIT: begin
-                // 指叉球：前段像直球，最後垂直急墜進準心
                 break_x = 11'sd0;
                 break_y = -(split_drop >>> 10);
             end
             PITCH_SINKER: begin
-                // 伸卡球：中段偏左上，最後往「右下」斜線急墜進準心
-                break_x = -(split_drop >>> 11);
+                break_x = -(split_drop >>> 10);
                 break_y = -(split_drop >>> 11);
             end
             default: begin
@@ -444,22 +504,34 @@ module trajectory_test (
             pitch_active   <= 1'b0;
             pitch_done     <= 1'b0;
             cur_pitch_type <= PITCH_4SEAM;
+            trail_valid    <= 16'd0;
+            for (i = 0; i < 16; i = i + 1) begin
+                trail_x[i] <= 11'sd0;
+                trail_y[i] <= 11'sd0;
+            end
         end else begin
             pitch_done <= 1'b0;
 
             if (pitch_start && !pitch_active) begin
                 pitch_active   <= 1'b1;
-                frame_cnt      <= 7'd1; // 直接從 t=1 開始，減少在出手點多停 1 幀
+                frame_cnt      <= 7'd1;
                 cur_pitch_type <= pitch_type;
                 ball_x         <= PITCH_START_X;
                 ball_y         <= PITCH_START_Y;
                 ball_r         <= 6'd12;
+                trail_valid    <= 16'd0;
             end else if (pitch_active && frame_tick) begin
                 if (frame_cnt < PITCH_FRAMES) begin
                     frame_cnt <= frame_cnt + 7'd1;
                     ball_x    <= PITCH_START_X + dx[10:0] + break_x;
                     ball_y    <= PITCH_START_Y + dy[10:0] + break_y;
                     ball_r    <= 6'd12 - (frame_cnt >> 3);
+
+                    if (frame_cnt >= 7'd4 && frame_cnt[1:0] == 2'd0) begin
+                        trail_x[frame_cnt[5:2] - 4'd1]     <= PITCH_START_X + dx[10:0] + break_x;
+                        trail_y[frame_cnt[5:2] - 4'd1]     <= PITCH_START_Y + dy[10:0] + break_y;
+                        trail_valid[frame_cnt[5:2] - 4'd1] <= 1'b1;
+                    end
                 end else begin
                     ball_x       <= target_x;
                     ball_y       <= target_y;
@@ -473,15 +545,30 @@ endmodule
 
 module renderer (
     input  logic               clk_25m,
+    input  logic               rst,
+    input  logic               frame_tick,
     input  logic               video_on,
     input  logic [9:0]         px,
     input  logic [9:0]         py,
+    input  logic [1:0]         pitch_type,
     input  logic [4:0]         aim_x,
     input  logic [4:0]         aim_y,
     input  logic signed [10:0] ball_x,
     input  logic signed [10:0] ball_y,
     input  logic [5:0]         ball_r,
     input  logic               pitch_active,
+    input  logic [2:0]         pitch_state,
+    input  logic signed [10:0] trail_x [0:15],
+    input  logic signed [10:0] trail_y [0:15],
+    input  logic [15:0]        trail_valid,
+
+    // 計分板資訊欄輸入
+    input  logic [3:0]         away_score, // 客隊分數 (0~9)
+    input  logic [3:0]         home_score, // 主隊分數 (0~9)
+    input  logic [1:0]         balls,      // 壞球 (0~3)
+    input  logic [1:0]         strikes,    // 好球 (0~2)
+    input  logic [1:0]         outs,       // 出局 (0~2)
+    input  logic [2:0]         bases,      // 壘包狀態 {3B, 2B, 1B}
 
     output logic [3:0]         vga_r,
     output logic [3:0]         vga_g,
@@ -490,7 +577,31 @@ module renderer (
     localparam signed [10:0] ZONE_CX = 11'sd367;
     localparam signed [10:0] ZONE_CY = 11'sd250;
 
-    // 1. BRAM 背景讀取（320x240 -> 640x480 放大 2 倍）
+    localparam logic [2:0] STATE_TYPE    = 3'd0;
+    localparam logic [2:0] STATE_AIM     = 3'd1;
+    localparam logic [2:0] STATE_CONFIRM = 3'd4;
+
+    localparam logic [1:0] PITCH_4SEAM  = 2'd0;
+    localparam logic [1:0] PITCH_CURVE  = 2'd1;
+    localparam logic [1:0] PITCH_SPLIT  = 2'd2;
+    localparam logic [1:0] PITCH_SINKER = 2'd3;
+
+    // 縮小後的十字箭頭中心座標（畫面正上方）
+    localparam logic [9:0] CROSS_CX = 10'd320;
+    localparam logic [9:0] CROSS_CY = 10'd62;
+
+    // 閃爍計數器（每 16 幀約 0.26 秒切換一次）
+    logic [4:0] blink_cnt;
+    logic       blink_on;
+    always_ff @(posedge clk_25m) begin
+        if (rst)
+            blink_cnt <= 5'd0;
+        else if (frame_tick)
+            blink_cnt <= blink_cnt + 5'd1;
+    end
+    assign blink_on = blink_cnt[3];
+
+    // 1. BRAM 背景讀取
     logic [18:0] background_addr;
     logic [3:0]  background_index;
     logic [11:0] bg_rgb;
@@ -505,37 +616,160 @@ module renderer (
         .douta (background_index)
     );
 
-    // 4-bit 調色盤轉換（請依你產生 .coe 時的實際色表替換數值）
     always_comb begin
         case (background_index)
-            4'd0:    bg_rgb = 12'hEDD; // 黑
-            4'd1:    bg_rgb = 12'h8A4; // 白
-            4'd2:    bg_rgb = 12'h693; // 深草綠
-            4'd3:    bg_rgb = 12'hB74; // 亮草綠
-            4'd4:    bg_rgb = 12'h864; // 紅土/內野
-            4'd5:    bg_rgb = 12'h753; // 淺土色
-            4'd6:    bg_rgb = 12'h253; // 天空藍
-            4'd7:    bg_rgb = 12'h244; // 淺藍
-            4'd8:    bg_rgb = 12'h243; // 灰
-            4'd9:    bg_rgb = 12'h242; // 深灰
-            4'd10:   bg_rgb = 12'h143; // 紅
-            4'd11:   bg_rgb = 12'h322; // 黃
-            4'd12:   bg_rgb = 12'h123; // 深棕
-            4'd13:   bg_rgb = 12'h112; // 深藍
-            4'd14:   bg_rgb = 12'h101; // 淺灰
-            4'd15:   bg_rgb = 12'h120; // 膚色/橘
+            4'd0:    bg_rgb = 12'hEDD;
+            4'd1:    bg_rgb = 12'h8A4;
+            4'd2:    bg_rgb = 12'h693;
+            4'd3:    bg_rgb = 12'hB74;
+            4'd4:    bg_rgb = 12'h864;
+            4'd5:    bg_rgb = 12'h753;
+            4'd6:    bg_rgb = 12'h253;
+            4'd7:    bg_rgb = 12'h244;
+            4'd8:    bg_rgb = 12'h243;
+            4'd9:    bg_rgb = 12'h242;
+            4'd10:   bg_rgb = 12'h143;
+            4'd11:   bg_rgb = 12'h322;
+            4'd12:   bg_rgb = 12'h123;
+            4'd13:   bg_rgb = 12'h112;
+            4'd14:   bg_rgb = 12'h101;
+            4'd15:   bg_rgb = 12'h120;
             default: bg_rgb = 12'hEDD;
         endcase
     end
 
-    // 2. 前景物件判斷（統一轉成有號數比較）
+    // --- 5x7 點陣字型查表函式（含數字 0~9 與所需英文字母） ---
+    function automatic logic [4:0] font_row(input logic [7:0] ch, input logic [2:0] row);
+        case (ch)
+            "0": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10011;
+                3: font_row=5'b10101; 4: font_row=5'b11001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "1": case (row)
+                0: font_row=5'b00100; 1: font_row=5'b01100; 2: font_row=5'b00100;
+                3: font_row=5'b00100; 4: font_row=5'b00100; 5: font_row=5'b00100;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "2": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b00001;
+                3: font_row=5'b00110; 4: font_row=5'b01000; 5: font_row=5'b10000;
+                6: font_row=5'b11111; default: font_row=5'b00000; endcase
+            "3": case (row)
+                0: font_row=5'b11110; 1: font_row=5'b00001; 2: font_row=5'b00001;
+                3: font_row=5'b01110; 4: font_row=5'b00001; 5: font_row=5'b00001;
+                6: font_row=5'b11110; default: font_row=5'b00000; endcase
+            "4": case (row)
+                0: font_row=5'b00010; 1: font_row=5'b00110; 2: font_row=5'b01010;
+                3: font_row=5'b10010; 4: font_row=5'b11111; 5: font_row=5'b00010;
+                6: font_row=5'b00010; default: font_row=5'b00000; endcase
+            "5": case (row)
+                0: font_row=5'b11111; 1: font_row=5'b10000; 2: font_row=5'b11110;
+                3: font_row=5'b00001; 4: font_row=5'b00001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "6": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10000; 2: font_row=5'b11110;
+                3: font_row=5'b10001; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "7": case (row)
+                0: font_row=5'b11111; 1: font_row=5'b00001; 2: font_row=5'b00010;
+                3: font_row=5'b00100; 4: font_row=5'b01000; 5: font_row=5'b01000;
+                6: font_row=5'b01000; default: font_row=5'b00000; endcase
+            "8": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b01110; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "9": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b01111; 4: font_row=5'b00001; 5: font_row=5'b00001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "A": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b11111; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "B": case (row)
+                0: font_row=5'b11110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b11110; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b11110; default: font_row=5'b00000; endcase
+            "C": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10000;
+                3: font_row=5'b10000; 4: font_row=5'b10000; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "E": case (row)
+                0: font_row=5'b11111; 1: font_row=5'b10000; 2: font_row=5'b10000;
+                3: font_row=5'b11110; 4: font_row=5'b10000; 5: font_row=5'b10000;
+                6: font_row=5'b11111; default: font_row=5'b00000; endcase
+            "H": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b11111; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "I": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b00100; 2: font_row=5'b00100;
+                3: font_row=5'b00100; 4: font_row=5'b00100; 5: font_row=5'b00100;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "K": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b10010; 2: font_row=5'b10100;
+                3: font_row=5'b11000; 4: font_row=5'b10100; 5: font_row=5'b10010;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "L": case (row)
+                0: font_row=5'b10000; 1: font_row=5'b10000; 2: font_row=5'b10000;
+                3: font_row=5'b10000; 4: font_row=5'b10000; 5: font_row=5'b10000;
+                6: font_row=5'b11111; default: font_row=5'b00000; endcase
+            "M": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b11011; 2: font_row=5'b10101;
+                3: font_row=5'b10101; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "N": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b11001; 2: font_row=5'b10101;
+                3: font_row=5'b10011; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "O": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b10001; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "P": case (row)
+                0: font_row=5'b11110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b11110; 4: font_row=5'b10000; 5: font_row=5'b10000;
+                6: font_row=5'b10000; default: font_row=5'b00000; endcase
+            "R": case (row)
+                0: font_row=5'b11110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b11110; 4: font_row=5'b10100; 5: font_row=5'b10010;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "S": case (row)
+                0: font_row=5'b01111; 1: font_row=5'b10000; 2: font_row=5'b10000;
+                3: font_row=5'b01110; 4: font_row=5'b00001; 5: font_row=5'b00001;
+                6: font_row=5'b11110; default: font_row=5'b00000; endcase
+            "T": case (row)
+                0: font_row=5'b11111; 1: font_row=5'b00100; 2: font_row=5'b00100;
+                3: font_row=5'b00100; 4: font_row=5'b00100; 5: font_row=5'b00100;
+                6: font_row=5'b00100; default: font_row=5'b00000; endcase
+            "U": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b10001; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "V": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b10001; 4: font_row=5'b10001; 5: font_row=5'b01010;
+                6: font_row=5'b00100; default: font_row=5'b00000; endcase
+            "W": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b10101; 4: font_row=5'b10101; 5: font_row=5'b11011;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "Y": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b01010;
+                3: font_row=5'b00100; 4: font_row=5'b00100; 5: font_row=5'b00100;
+                6: font_row=5'b00100; default: font_row=5'b00000; endcase
+            default: font_row = 5'b00000;
+        endcase
+    endfunction
+
+    // 2. 前景物件判斷
     logic signed [10:0] px_s, py_s;
     assign px_s = $signed({1'b0, px});
     assign py_s = $signed({1'b0, py});
 
+    // 球體與準心座標換算
     logic signed [10:0] aim_px, aim_py;
-    assign aim_px = ZONE_CX + (($signed({1'b0, aim_x}) - 11'sd16) <<< 1);
-    assign aim_py = ZONE_CY + (($signed({1'b0, aim_y}) - 11'sd16) <<< 1);
+    assign aim_px = ZONE_CX + (($signed({1'b0, aim_x}) - 11'sd16) <<< 2);
+    assign aim_py = ZONE_CY + (($signed({1'b0, aim_y}) - 11'sd16) <<< 2);
 
     logic signed [11:0] dx, dy;
     logic [23:0]        dist_sq, r_sq;
@@ -546,37 +780,339 @@ module renderer (
     assign r_sq    = ball_r * ball_r;
     assign in_ball = pitch_active && (dist_sq <= r_sq);
 
-    logic in_aim;
-    assign in_aim = ((py_s == aim_py) && (px_s >= aim_px - 11'sd3) && (px_s <= aim_px + 11'sd3)) ||
-                    ((px_s == aim_px) && (py_s >= aim_py - 11'sd3) && (py_s <= aim_py + 11'sd3));
+    // 紅點軌跡判斷（3x3 絕對值判斷，避免乘法溢位造成第二條紅線）
+    logic in_trail_dot;
+    always_comb begin
+        logic signed [11:0] tdx, tdy;
+        integer k;
+        in_trail_dot = 1'b0;
+        if (pitch_active) begin
+            for (k = 0; k < 16; k = k + 1) begin
+                if (trail_valid[k]) begin
+                    tdx = px_s - trail_x[k];
+                    tdy = py_s - trail_y[k];
+                    if ((tdx >= -12'sd1 && tdx <= 12'sd1) &&
+                        (tdy >= -12'sd1 && tdy <= 12'sd1)) begin
+                        in_trail_dot = 1'b1;
+                    end
+                end
+            end
+        end
+    end
 
+    // 白線空心圓圈準心（縮小為半徑 3~4 px）
+    logic signed [11:0] adx, ady;
+    logic [23:0]        adist_sq;
+    logic               in_aim_circle;
+    assign adx           = px_s - aim_px;
+    assign ady           = py_s - aim_py;
+    assign adist_sq      = adx * adx + ady * ady;
+    assign in_aim_circle = (pitch_state == STATE_AIM) &&
+                           (adist_sq >= 24'd9) && (adist_sq <= 24'd16);
+
+    // 好球帶框
     logic in_zone;
     assign in_zone = (
         (((px >= 10'd338 && px <= 10'd339) || (px >= 10'd395 && px <= 10'd396)) && (py >= 10'd220 && py <= 10'd280)) ||
         (((py >= 10'd220 && py <= 10'd221) || (py >= 10'd279 && py <= 10'd280)) && (px >= 10'd338 && px <= 10'd396))
     );
 
-    // 3. 將 video_on 與前景旗標延遲 1 拍，與 BRAM 的輸出同步
-    logic video_on_d, in_ball_d, in_aim_d, in_zone_d;
-    always_ff @(posedge clk_25m) begin
-        video_on_d <= video_on;
-        in_ball_d  <= in_ball;
-        in_aim_d   <= in_aim;
-        in_zone_d  <= in_zone;
+    // --- 3. 縮小版十字箭頭與 1 倍球種文字（中心在 320, 62） ---
+    logic in_ui_cross, in_ui_text;
+    logic show_ui, show_up, show_down, show_left, show_right;
+
+    assign show_ui    = (pitch_state == STATE_TYPE) || (pitch_state == STATE_CONFIRM);
+    assign show_up    = show_ui && !((pitch_state == STATE_CONFIRM) && (pitch_type == PITCH_4SEAM)  && !blink_on);
+    assign show_left  = show_ui && !((pitch_state == STATE_CONFIRM) && (pitch_type == PITCH_CURVE)  && !blink_on);
+    assign show_down  = show_ui && !((pitch_state == STATE_CONFIRM) && (pitch_type == PITCH_SPLIT)  && !blink_on);
+    assign show_right = show_ui && !((pitch_state == STATE_CONFIRM) && (pitch_type == PITCH_SINKER) && !blink_on);
+
+    always_comb begin
+        logic signed [10:0] cdx, cdy;
+        logic [9:0] tx, ty;
+        logic [2:0] char_idx, col_idx, row_idx;
+        logic [7:0] ch;
+        logic [4:0] bits;
+        logic arr_up, arr_down, arr_left, arr_right, arr_center;
+        logic txt_up, txt_down, txt_left, txt_right;
+
+        cdx = px_s - $signed({1'b0, CROSS_CX});
+        cdy = py_s - $signed({1'b0, CROSS_CY});
+
+        // 縮小版十字線（主幹 ±16px，箭頭長 6px）
+        arr_center = (cdx == 11'sd0) && (cdy == 11'sd0);
+        arr_up     = ((cdx == 11'sd0) && (cdy >= -11'sd16 && cdy < 11'sd0)) ||
+                     ((cdy >= -11'sd22 && cdy <= -11'sd16) && (cdx >= -(cdy + 11'sd22)) && (cdx <= (cdy + 11'sd22)));
+        arr_down   = ((cdx == 11'sd0) && (cdy > 11'sd0 && cdy <= 11'sd16)) ||
+                     ((cdy >= 11'sd16 && cdy <= 11'sd22) && (cdx >= -(11'sd22 - cdy)) && (cdx <= (11'sd22 - cdy)));
+        arr_left   = ((cdy == 11'sd0) && (cdx >= -11'sd16 && cdx < 11'sd0)) ||
+                     ((cdx >= -11'sd22 && cdx <= -11'sd16) && (cdy >= -(cdx + 11'sd22)) && (cdy <= (cdx + 11'sd22)));
+        arr_right  = ((cdy == 11'sd0) && (cdx > 11'sd0 && cdx <= 11'sd16)) ||
+                     ((cdx >= 11'sd16 && cdx <= 11'sd22) && (cdy >= -(11'sd22 - cdx)) && (cdy <= (11'sd22 - cdx)));
+
+        in_ui_cross = (show_ui && arr_center) ||
+                      (show_up && arr_up) || (show_down && arr_down) ||
+                      (show_left && arr_left) || (show_right && arr_right);
+
+        txt_up = 1'b0; txt_down = 1'b0; txt_left = 1'b0; txt_right = 1'b0;
+        ch = 8'h20;
+
+        // 1 倍字型：每字寬 6px（5px 圖形 + 1px 間距），高 7px
+        // 上方：4SEAM
+        if (px >= 10'd305 && px < 10'd335 && py >= 10'd30 && py < 10'd37) begin
+            tx = px - 10'd305; ty = py - 10'd30;
+            char_idx = tx / 10'd6; col_idx = tx % 10'd6; row_idx = ty[2:0];
+            if (col_idx < 3'd5) begin
+                case (char_idx)
+                    3'd0: ch="4"; 3'd1: ch="S"; 3'd2: ch="E"; 3'd3: ch="A"; 3'd4: ch="M"; default: ch=" ";
+                endcase
+                bits = font_row(ch, row_idx);
+                txt_up = bits[4 - col_idx];
+            end
+        end
+        // 下方：SPLIT
+        else if (px >= 10'd305 && px < 10'd335 && py >= 10'd88 && py < 10'd95) begin
+            tx = px - 10'd305; ty = py - 10'd88;
+            char_idx = tx / 10'd6; col_idx = tx % 10'd6; row_idx = ty[2:0];
+            if (col_idx < 3'd5) begin
+                case (char_idx)
+                    3'd0: ch="S"; 3'd1: ch="P"; 3'd2: ch="L"; 3'd3: ch="I"; 3'd4: ch="T"; default: ch=" ";
+                endcase
+                bits = font_row(ch, row_idx);
+                txt_down = bits[4 - col_idx];
+            end
+        end
+        // 左邊：CURVE
+        else if (px >= 10'd263 && px < 10'd293 && py >= 10'd59 && py < 10'd66) begin
+            tx = px - 10'd263; ty = py - 10'd59;
+            char_idx = tx / 10'd6; col_idx = tx % 10'd6; row_idx = ty[2:0];
+            if (col_idx < 3'd5) begin
+                case (char_idx)
+                    3'd0: ch="C"; 3'd1: ch="U"; 3'd2: ch="R"; 3'd3: ch="V"; 3'd4: ch="E"; default: ch=" ";
+                endcase
+                bits = font_row(ch, row_idx);
+                txt_left = bits[4 - col_idx];
+            end
+        end
+        // 右邊：SINKER
+        else if (px >= 10'd348 && px < 10'd384 && py >= 10'd59 && py < 10'd66) begin
+            tx = px - 10'd348; ty = py - 10'd59;
+            char_idx = tx / 10'd6; col_idx = tx % 10'd6; row_idx = ty[2:0];
+            if (col_idx < 3'd5) begin
+                case (char_idx)
+                    3'd0: ch="S"; 3'd1: ch="I"; 3'd2: ch="N"; 3'd3: ch="K"; 3'd4: ch="E"; 3'd5: ch="R"; default: ch=" ";
+                endcase
+                bits = font_row(ch, row_idx);
+                txt_right = bits[4 - col_idx];
+            end
+        end
+
+        in_ui_text = (show_up && txt_up) || (show_down && txt_down) ||
+                     (show_left && txt_left) || (show_right && txt_right);
     end
 
-    // 4. 圖層疊加輸出
+    // --- 4. 右下角轉播風格計分板 (X: 460~628, Y: 400~470) ---
+    logic        in_sb;
+    logic [11:0] sb_rgb;
+
+    always_comb begin
+        logic [9:0] sx, sy;
+        logic [9:0] tx, ty;
+        logic [2:0] char_idx, col_idx, row_idx;
+        logic [7:0] ch;
+        logic [4:0] bits;
+        logic signed [10:0] bdx, bdy;
+        logic signed [10:0] ldx, ldy;
+
+        in_sb  = 1'b0;
+        sb_rgb = 12'h000;
+        ch     = 8'h20;
+
+        if (px >= 10'd460 && px < 10'd628 && py >= 10'd400 && py < 10'd470) begin
+            in_sb = 1'b1;
+            sx = px - 10'd460; // 0 ~ 167
+            sy = py - 10'd400; // 0 ~ 69
+
+            sb_rgb = 12'h123;
+
+            if (sx == 10'd0 || sx == 10'd167 || sy == 10'd0 || sy == 10'd69) begin
+                sb_rgb = 12'h89A;
+            end
+            else if (sy == 10'd23 || sy == 10'd46) begin
+                sb_rgb = 12'h567;
+            end
+            // 客隊列 (AWAY + 白底黑字分數框)
+            else if (sy < 10'd23 && sx < 10'd116) begin
+                if (sx < 10'd6) begin
+                    sb_rgb = 12'h02B;
+                end
+                else if (sx >= 10'd84) begin
+                    sb_rgb = 12'hFFF;
+                    if (sx >= 10'd95 && sx < 10'd105 && sy >= 10'd5 && sy < 10'd19) begin
+                        col_idx = (sx - 10'd95) >> 1;
+                        row_idx = (sy - 10'd5) >> 1;
+                        ch = 8'h30 + {4'd0, away_score};
+                        bits = font_row(ch, row_idx);
+                        if (bits[4 - col_idx]) sb_rgb = 12'h000;
+                    end
+                end
+                else begin
+                    sb_rgb = 12'h234;
+                    if (sx >= 10'd14 && sx < 10'd62 && sy >= 10'd5 && sy < 10'd19) begin
+                        tx = sx - 10'd14; ty = sy - 10'd5;
+                        char_idx = tx / 10'd12; col_idx = (tx % 10'd12) >> 1; row_idx = ty >> 1;
+                        if (col_idx < 3'd5) begin
+                            case (char_idx)
+                                3'd0: ch="A"; 3'd1: ch="W"; 3'd2: ch="A"; 3'd3: ch="Y"; default: ch=" ";
+                            endcase
+                            bits = font_row(ch, row_idx);
+                            if (bits[4 - col_idx]) sb_rgb = 12'hFFF;
+                        end
+                    end
+                end
+            end
+            // 主隊列 (HOME + 白底黑字分數框)
+            else if (sy > 10'd23 && sy < 10'd46 && sx < 10'd116) begin
+                if (sx < 10'd6) begin
+                    sb_rgb = 12'h06A;
+                end
+                else if (sx >= 10'd84) begin
+                    sb_rgb = 12'hFFF;
+                    if (sx >= 10'd95 && sx < 10'd105 && sy >= 10'd28 && sy < 10'd42) begin
+                        col_idx = (sx - 10'd95) >> 1;
+                        row_idx = (sy - 10'd28) >> 1;
+                        ch = 8'h30 + {4'd0, home_score};
+                        bits = font_row(ch, row_idx);
+                        if (bits[4 - col_idx]) sb_rgb = 12'h000;
+                    end
+                end
+                else begin
+                    sb_rgb = 12'h234;
+                    if (sx >= 10'd14 && sx < 10'd62 && sy >= 10'd28 && sy < 10'd42) begin
+                        tx = sx - 10'd14; ty = sy - 10'd28;
+                        char_idx = tx / 10'd12; col_idx = (tx % 10'd12) >> 1; row_idx = ty >> 1;
+                        if (col_idx < 3'd5) begin
+                            case (char_idx)
+                                3'd0: ch="H"; 3'd1: ch="O"; 3'd2: ch="M"; 3'd3: ch="E"; default: ch=" ";
+                            endcase
+                            bits = font_row(ch, row_idx);
+                            if (bits[4 - col_idx]) sb_rgb = 12'hFFF;
+                        end
+                    end
+                end
+            end
+            // 右上區域：三個菱形壘包（2B 在上，3B 在左，1B 在右，紅色有人、白色無人）
+            else if (sy < 10'd46 && sx >= 10'd116) begin
+                sb_rgb = 12'h112;
+                bdx = $signed({1'b0, sx}) - 11'sd142;
+                bdy = $signed({1'b0, sy}) - 11'sd14;
+                if ((bdx < 0 ? -bdx : bdx) + (bdy < 0 ? -bdy : bdy) <= 11'sd8) begin
+                    sb_rgb = bases[1] ? 12'hF11 : 12'hFFF;
+                end
+                bdx = $signed({1'b0, sx}) - 11'sd131;
+                bdy = $signed({1'b0, sy}) - 11'sd25;
+                if ((bdx < 0 ? -bdx : bdx) + (bdy < 0 ? -bdy : bdy) <= 11'sd8) begin
+                    sb_rgb = bases[2] ? 12'hF11 : 12'hFFF;
+                end
+                bdx = $signed({1'b0, sx}) - 11'sd153;
+                bdy = $signed({1'b0, sy}) - 11'sd25;
+                if ((bdx < 0 ? -bdx : bdx) + (bdy < 0 ? -bdy : bdy) <= 11'sd8) begin
+                    sb_rgb = bases[0] ? 12'hF11 : 12'hFFF;
+                end
+            end
+            // 底部 B / S / O 燈號列 (sy: 47 ~ 68)
+            else if (sy > 10'd46) begin
+                sb_rgb = 12'h112;
+
+                // 字母 B (X: 12~16, Y: 54~60)
+                if (sx >= 10'd12 && sx < 10'd17 && sy >= 10'd54 && sy < 10'd61) begin
+                    bits = font_row("B", sy - 10'd54);
+                    if (bits[4 - (sx - 10'd12)]) sb_rgb = 12'hFFF;
+                end
+                // 字母 S (X: 70~74, Y: 54~60)
+                else if (sx >= 10'd70 && sx < 10'd75 && sy >= 10'd54 && sy < 10'd61) begin
+                    bits = font_row("S", sy - 10'd54);
+                    if (bits[4 - (sx - 10'd70)]) sb_rgb = 12'hFFF;
+                end
+                // 字母 O (X: 116~120, Y: 54~60)
+                else if (sx >= 10'd116 && sx < 10'd121 && sy >= 10'd54 && sy < 10'd61) begin
+                    bits = font_row("O", sy - 10'd54);
+                    if (bits[4 - (sx - 10'd116)]) sb_rgb = 12'hFFF;
+                end
+
+                // 圓形燈號（先檢查 |ldx|<=4 與 |ldy|<=4，再用 32-bit 距離平方避免溢位）
+                ldy = $signed({1'b0, sy}) - 11'sd57;
+                if (ldy >= -11'sd4 && ldy <= 11'sd4) begin
+                    // B：3 個圓形（中心 X = 28, 40, 52，綠色亮 / 白色暗）
+                    ldx = $signed({1'b0, sx}) - 11'sd28;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (balls >= 2'd1) ? 12'h0E0 : 12'hFFF;
+
+                    ldx = $signed({1'b0, sx}) - 11'sd40;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (balls >= 2'd2) ? 12'h0E0 : 12'hFFF;
+
+                    ldx = $signed({1'b0, sx}) - 11'sd52;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (balls >= 2'd3) ? 12'h0E0 : 12'hFFF;
+
+                    // S：2 個圓形（中心 X = 86, 98，黃色亮 / 白色暗）
+                    ldx = $signed({1'b0, sx}) - 11'sd86;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (strikes >= 2'd1) ? 12'hFE0 : 12'hFFF;
+
+                    ldx = $signed({1'b0, sx}) - 11'sd98;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (strikes >= 2'd2) ? 12'hFE0 : 12'hFFF;
+
+                    // O：2 個圓形（中心 X = 132, 144，紅色亮 / 白色暗）
+                    ldx = $signed({1'b0, sx}) - 11'sd132;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (outs >= 2'd1) ? 12'hF11 : 12'hFFF;
+
+                    ldx = $signed({1'b0, sx}) - 11'sd144;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (outs >= 2'd2) ? 12'hF11 : 12'hFFF;
+                end
+            end
+        end
+    end
+
+    // 5. 延遲 1 拍與 BRAM 輸出對齊
+    logic        video_on_d, in_ball_d, in_trail_d, in_aim_d, in_zone_d;
+    logic        in_ui_cross_d, in_ui_text_d, in_sb_d;
+    logic [11:0] sb_rgb_d;
+
+    always_ff @(posedge clk_25m) begin
+        video_on_d    <= video_on;
+        in_ball_d     <= in_ball;
+        in_trail_d    <= in_trail_dot;
+        in_aim_d      <= in_aim_circle;
+        in_zone_d     <= in_zone;
+        in_ui_cross_d <= in_ui_cross;
+        in_ui_text_d  <= in_ui_text;
+        in_sb_d       <= in_sb;
+        sb_rgb_d      <= sb_rgb;
+    end
+
+    // 6. 圖層疊加輸出
     always_comb begin
         if (!video_on_d) begin
             {vga_r, vga_g, vga_b} = 12'h000;
+        end else if (in_sb_d) begin
+            {vga_r, vga_g, vga_b} = sb_rgb_d; // 右下角轉播風格計分板
         end else if (in_ball_d) begin
-            {vga_r, vga_g, vga_b} = 12'hFFF; // 白色棒球
+            {vga_r, vga_g, vga_b} = 12'hFFF;  // 白色棒球
+        end else if (in_trail_d) begin
+            {vga_r, vga_g, vga_b} = 12'hF00;  // 紅色軌跡點
+        end else if (in_ui_text_d || in_ui_cross_d) begin
+            {vga_r, vga_g, vga_b} = 12'hFF0;  // 黃色十字箭頭與球種文字
         end else if (in_aim_d) begin
-            {vga_r, vga_g, vga_b} = 12'hF00; // 紅色準心
+            {vga_r, vga_g, vga_b} = 12'hFFF;  // 白色空心圓圈準心
         end else if (in_zone_d) begin
-            {vga_r, vga_g, vga_b} = 12'hFFF; // 白色好球帶框（若背景圖已自帶可刪掉）
+            {vga_r, vga_g, vga_b} = 12'hFFF;  // 白色好球帶框
         end else begin
-            {vga_r, vga_g, vga_b} = bg_rgb;  // BRAM 背景圖
+            {vga_r, vga_g, vga_b} = bg_rgb;   // BRAM 背景圖
         end
     end
 endmodule
@@ -599,10 +1135,10 @@ module joystick #(
     output logic [7:0] buttons
 );
 
-    localparam integer CLK_DIV    = 500;    // half period: 100 kHz SCLK
-    localparam integer IDLE_TICKS = 10000;  // 100 us between frames
-    localparam integer CS_DELAY   = 1500;   // 15 us after CS falls
-    localparam integer BYTE_DELAY = 1000;   // 10 us between bytes
+    localparam integer CLK_DIV    = 500;
+    localparam integer IDLE_TICKS = 10000;
+    localparam integer CS_DELAY   = 1500;
+    localparam integer BYTE_DELAY = 1000;
 
     logic [8:0]  tick_count;
     logic [13:0] idle_count;
@@ -615,7 +1151,7 @@ module joystick #(
     logic        frame_ready;
 
     logic [9:0]  x_raw, y_raw;
-    logic [11:0] y_acc;                     // 8.4 fixed point
+    logic [11:0] y_acc;
     logic [7:0]  y_filtered;
     logic signed [10:0] x_stick_delta, y_stick_delta;
     logic signed [17:0] x_stick_step, y_stick_step;
