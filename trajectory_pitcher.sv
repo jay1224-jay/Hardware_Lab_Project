@@ -1,4 +1,4 @@
-module trajectory_pitcher (
+module trajectory_test (
     input  logic               clk,
     input  logic               rst,
     input  logic               frame_tick,
@@ -108,4 +108,5 @@ module trajectory_pitcher (
             end
         end
     end
+    
 endmodule
