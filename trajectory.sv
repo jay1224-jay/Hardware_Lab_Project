@@ -62,8 +62,8 @@ module trajectory (
     logic signed [10:0] target_x, target_y, dx, dy;
     assign target_x = 11'sd256 + ({6'd0, aim_x} << 2);
     assign target_y = 11'sd176 + ({6'd0, aim_y} << 2);
-    assign dx       = target_x - P_START_X;
-    assign dy       = target_y - P_START_Y;
+    assign dx       = target_x - PITCH_START_X;
+    assign dy       = target_y - PITCH_START_Y;
 
     // 4 種球種位移量
     logic signed [10:0] break_x, break_y;
@@ -93,8 +93,8 @@ module trajectory (
         if (rst) begin
             pitch_t    <= 6'd0;
             pitch_done <= 1'b0;
-            p_x        <= P_START_X;
-            p_y        <= P_START_Y;
+            p_x        <= PITCH_START_X;
+            p_y        <= PITCH_START_Y;
             p_r        <= is_pitcher ? 6'd16 : 6'd4;
 
             fly_t      <= 7'd0;
@@ -107,8 +107,8 @@ module trajectory (
             if (pitch_start) begin
                 pitch_t    <= 6'd0;
                 pitch_done <= 1'b0;
-                p_x        <= P_START_X;
-                p_y        <= P_START_Y;
+                p_x        <= PITCH_START_X;
+                p_y        <= PITCH_START_Y;
                 p_r        <= is_pitcher ? 6'd16 : 6'd4;
             end else if (tick_60hz && pitch_active && !pitch_done) begin
                 if (pitch_t >= PITCH_FRAMES) begin
@@ -116,8 +116,8 @@ module trajectory (
                 end else begin
                     pitch_t <= pitch_t + 6'd1;
                 end
-                p_x <= P_START_X + ((dx * $signed({1'b0, pitch_t}) * 11'sd43) >>> 11) + break_x;
-                p_y <= P_START_Y + ((dy * $signed({1'b0, pitch_t}) * 11'sd43) >>> 11) + break_y;
+                p_x <= PITCH_START_X + ((dx * $signed({1'b0, pitch_t}) * 11'sd43) >>> 11) + break_x;
+                p_y <= PITCH_START_Y + ((dy * $signed({1'b0, pitch_t}) * 11'sd43) >>> 11) + break_y;
                 p_r <= is_pitcher ? (6'd16 - (pitch_t >> 2)) : (6'd4 + (pitch_t >> 2));
             end
 

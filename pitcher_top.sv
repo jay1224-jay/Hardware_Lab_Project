@@ -2,9 +2,9 @@
 
 module pitcher_top (
     input  logic       clk,        // 100MHz (W5)
-    input  logic       rst,        // Reset
+    input  logic       rst,        // Reset (sw[15] R2)
 
-    // Pmod JSTK 搖桿
+    // Pmod JSTK 搖桿 SPI 腳位
     input  logic       JSTK_MISO,
     output logic       JSTK_MOSI,
     output logic       JSTK_SCLK,
@@ -15,7 +15,8 @@ module pitcher_top (
     output logic       vsync,
     output logic [3:0] vgaRed,
     output logic [3:0] vgaGreen,
-    output logic [3:0] vgaBlue
+    output logic [3:0] vgaBlue,
+    output logic [3:0] LED
 );
 
     // ==========================================
@@ -70,7 +71,7 @@ module pitcher_top (
     assign left  = (jstk_x < 9'd110);
     assign right = (jstk_x > 9'd130);
 
-    // 按鍵正緣偵測，避免按住一次跳過好幾個狀態
+    // 按鍵正緣偵測，避免按住一次跳過多個狀態
     logic btn_prev;
     always_ff @(posedge clk) begin
         if (rst) btn_prev <= 1'b0;
@@ -95,12 +96,6 @@ module pitcher_top (
     logic [3:0]  score;
     logic [2:0]  result, zone;
     logic        half_inning_end;
-
-    // 單板測試先用 vga_render 的 hit_pulse / miss_pulse 模擬回傳結果
-    logic hit_pulse, miss_pulse;
-    assign rx_start = hit_pulse || miss_pulse;
-    assign rx_data  = hit_pulse ? {6'd0, 3'd3, 3'd4} : // 擊中：暫定 1B (RESULT_1B=3)
-                                  {6'd0, 3'd1, 3'd4};  // 揮空：暫定 STRIKE (RESULT_STRIKE=1)
 
     pitcher u_pitcher (
         .clk             (clk),
@@ -134,7 +129,54 @@ module pitcher_top (
     );
 
     // ==========================================
-    // 4. VGA 時序控制 (vga_controller.sv)
+    // 4. 投球軌跡運算 (trajectory.sv)
+    // ==========================================
+    // 當 pitcher 進入 STATE_WAIT (3'd4) 時發出 1-cycle pitch_start 脈衝
+    logic [2:0] prev_state;
+    always_ff @(posedge clk) begin
+        if (rst) prev_state <= 3'd0;
+        else     prev_state <= UI_state;
+    end
+    logic pitch_start;
+    assign pitch_start = (UI_state == 3'd4) && (prev_state != 3'd4);
+
+    // 投球飛行狀態
+    logic pitch_active, pitch_done, fly_done;
+    always_ff @(posedge clk) begin
+        if (rst || pitch_done) pitch_active <= 1'b0;
+        else if (pitch_start)  pitch_active <= 1'b1;
+    end
+
+    logic signed [10:0] ball_x, ball_y;
+    logic        [5:0]  ball_r, pitch_t;
+
+    trajectory u_trajectory (
+        .clk          (clk),
+        .rst          (rst),
+        .tick_60hz    (tick_60hz),
+        .is_pitcher   (1'b1),        // 投手視角：球由大變小
+        .pitch_active (pitch_active),
+        .pitch_start  (pitch_start),
+        .hit_active   (1'b0),        // 單板測試先測投球
+        .hit_start    (1'b0),
+        .pitch_type   (pitch_type),
+        .aim_x        (aim_x),
+        .aim_y        (aim_y),
+        .zone         (zone),
+        .ball_x       (ball_x),
+        .ball_y       (ball_y),
+        .ball_r       (ball_r),
+        .pitch_t      (pitch_t),
+        .pitch_done   (pitch_done),
+        .fly_done     (fly_done)
+    );
+
+    // 單板測試：球到本壘板 (pitch_done) 就模擬回傳好球 (RESULT_STRIKE=1)
+    assign rx_start = pitch_done;
+    assign rx_data  = {6'd0, 3'd1, 3'd4};
+
+    // ==========================================
+    // 5. VGA 時序控制 (vga_controller.sv)
     // ==========================================
     logic       valid;
     logic [9:0] h_cnt, v_cnt;
@@ -150,37 +192,32 @@ module pitcher_top (
     );
 
     // ==========================================
-    // 5. VGA 畫面渲染 (vga_render.sv)
+    // 6. VGA 畫面渲染 (純淨無 BRAM 版 vga_render.sv)
     // ==========================================
-    // 單板測試：把 hit_pulse 鎖存成 scene2，讓打到球後會切到飛球畫面
-    logic scene2;
-    always_ff @(posedge pclk) begin
-        if (rst)            scene2 <= 1'b0;
-        else if (hit_pulse) scene2 <= 1'b1;
-    end
-
-    // 把 pitcher 輸出的 32x32 座標 (aim_x, aim_y) 轉成 vga_render 預期的位置範圍 (80~159, 132~211)
-    logic [8:0] render_x;
-    logic [7:0] render_y;
-    assign render_x = 9'd80  + {4'd0, aim_x};
-    assign render_y = 8'd132 + {3'd0, aim_y};
-
-    vga_render u_vga_render (
+    vga_render_pitch u_vga_render (
         .pclk        (pclk),
         .reset       (rst),
         .valid       (valid),
         .h_cnt       (h_cnt),
         .v_cnt       (v_cnt),
-        .image_x     (render_x),
-        .image_y     (render_y),
-        .scene2      (scene2),
-        .swing_pulse (enter),
-        .bat_hollow  (1'b0),
-        .hit_pulse   (hit_pulse),
-        .miss_pulse  (miss_pulse),
+        .UI_state    (UI_state),
+        .aim_x       (aim_x),
+        .aim_y       (aim_y),
+        .circle_val  (circle_val),
+        .ball_active (pitch_active),
+        .ball_x      (ball_x),
+        .ball_y      (ball_y),
+        .ball_r      (ball_r),
         .vga_r       (vgaRed),
         .vga_g       (vgaGreen),
         .vga_b       (vgaBlue)
     );
+
+    always_comb begin
+        LED[0] = image_y_sync < 8'd164;
+        LED[1] = image_x_sync < 9'd112;
+        LED[2] = image_x_sync > 9'd128;
+        LED[3] = image_y_sync > 8'd180;
+    end
 
 endmodule
