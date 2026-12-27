@@ -52,12 +52,13 @@ The Batter FPGA is responsible for:
 - Using `btnL` to return from the hit-flight scene to Scene 1.
 - Rendering a solid-color field whose downward-pointing triangle converges at the center of the strike zone; its white side lines are hidden inside the zone.
 - Rendering the incoming ball at its continuously updated position supplied by the ball-data source.
-- Displaying the 150x150 batter image from block memory just left of the zone border.
+- Displaying the batter bitmap at 150x19 pixels, scaled from its 150x15 source.
 - Moving the bat continuously from the stick's center-relative deflection while keeping its center inside the strike zone.
+- Limiting valid contact to the leftmost 60% of the bat, split into three equal sections that launch left, straight, or right trajectories.
 - Receiving the live ball center in 640x480 VGA pixel coordinates and elapsed pitch time in milliseconds. A time of zero means no active pitch; swinging only counts as a hit from 900 through 1100 ms, and other swings count as strikes.
 - Starting with a hollow bat for positioning; `btnR` swings it solid and checks for a hit. A hit enters Scene 2, while a miss restores the hollow bat.
 
-The `batter` module defaults to `TEST_BALL_ANIMATION=1` for FPGA animation testing. It generates a ball flight from (300,195) toward (320,265), grows the ball from radius 4 to 12 pixels as it approaches, advances the pitch time in milliseconds, holds briefly in the hit window, then repeats. Set the parameter to `0` to use the `ball_x`, `ball_y`, and `pitch_time_ms` inputs instead; the upstream source should update the position during flight and clear the time to zero when no pitch is active. The inputs are sampled for display at the VGA frame boundary; the Pmod receiver and pin assignments are not part of this module interface change.
+The `batter` module defaults to `TEST_BALL_ANIMATION=1` for FPGA animation testing. It generates a ball flight from (300,195) toward (320,265), grows the ball from radius 4 to 12 pixels as it approaches, and advances the pitch time in milliseconds. On a hit, the left, center, or right 20% section of the hittable bat selects a parabolic path toward screen X=120, 320, or 520, respectively. In the behind-the-plate scene, the ball starts near home plate, arcs upward, descends toward the outfield, and shrinks with distance. A pitch that passes 1100 ms without a hit resolves as a strike; on a miss/strike, the test animation waits 180 VGA frames (about three seconds) before restarting. Set the parameter to `0` to use the `ball_x`, `ball_y`, and `pitch_time_ms` inputs instead; the upstream source should update the position during flight and clear the time to zero when no pitch is active. The inputs are sampled for display at the VGA frame boundary; the Pmod receiver and pin assignments are not part of this module interface change.
 
 ## System Architecture
 

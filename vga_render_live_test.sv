@@ -50,6 +50,7 @@ module vga_render_live_test;
             valid = 1'b0;
             h_cnt = 10'd0;
             v_cnt = 10'd0;
+            scene2 = 1'b0;
             repeat (2) @(posedge pclk);
             @(negedge pclk);
             reset = 1'b0;
@@ -81,6 +82,43 @@ module vga_render_live_test;
         end
     endtask
 
+    task automatic check_hit_direction(
+        input logic [9:0] contact_x,
+        input logic [1:0] expected_direction,
+        input logic [9:0] expected_end_x
+    );
+        begin
+            reset_dut();
+            @(negedge pclk);
+            ball_x = contact_x;
+            swing_at(11'd1000);
+            if (!hit_pulse || dut.hit_direction !== expected_direction)
+                $fatal(1, "hit section selected the wrong trajectory");
+            @(posedge pclk);
+            #1;
+            if (dut.flight_direction !== expected_direction ||
+                dut.flight_end_x !== expected_end_x)
+                $fatal(1, "hit trajectory endpoint does not match its section");
+
+            @(negedge pclk);
+            scene2 = 1'b1;
+            #1;
+            if (dut.flight_ball_y !== 10'd390)
+                $fatal(1, "hit trajectory should begin near home plate");
+            for (frame = 0; frame < 64; frame = frame + 1)
+                tick_frame_end();
+            if (dut.flight_ball_y !== 10'd178)
+                $fatal(1, "hit trajectory should reach its upward apex");
+            for (frame = 0; frame < 64; frame = frame + 1)
+                tick_frame_end();
+            if (dut.flight_ball_x !== expected_end_x ||
+                dut.flight_ball_y !== 10'd220)
+                $fatal(1, "hit trajectory should descend into the outfield");
+            @(negedge pclk);
+            scene2 = 1'b0;
+        end
+    endtask
+
     integer frame;
     initial begin
         reset_dut();
@@ -94,7 +132,24 @@ module vga_render_live_test;
         if (!hit_pulse || miss_pulse)
             $fatal(1, "1100 ms swing should hit when the ball overlaps the bat");
 
+        check_hit_direction(10'd250, 2'd0, 10'd120);
+        check_hit_direction(10'd280, 2'd1, 10'd320);
+        check_hit_direction(10'd310, 2'd2, 10'd520);
+
         reset_dut();
+        @(negedge pclk);
+        ball_x = 10'd350;
+        swing_at(11'd1000);
+        if (hit_pulse || miss_pulse)
+            $fatal(1, "ball over the right 40 percent should not hit");
+        for (frame = 0; frame < 12; frame = frame + 1)
+            tick_frame_end();
+        if (!miss_pulse)
+            $fatal(1, "swing on the right 40 percent should resolve as a miss");
+
+        reset_dut();
+        @(negedge pclk);
+        ball_x = 10'd320;
         swing_at(11'd899);
         if (hit_pulse || miss_pulse)
             $fatal(1, "899 ms swing should not hit immediately");
@@ -111,6 +166,16 @@ module vga_render_live_test;
             tick_frame_end();
         if (!miss_pulse)
             $fatal(1, "1101 ms swing should resolve as a miss/strike");
+
+        reset_dut();
+        @(negedge pclk);
+        pitch_time_ms = 11'd1101;
+        @(posedge pclk);
+        #1;
+        for (frame = 0; frame < 12; frame = frame + 1)
+            tick_frame_end();
+        if (!miss_pulse)
+            $fatal(1, "unhit pitch past 1100 ms should resolve as a strike");
 
         reset_dut();
         @(negedge pclk);
@@ -144,6 +209,19 @@ module vga_render_live_test;
         #1;
         if ({vga_r, vga_g, vga_b} == 12'hFFF)
             $fatal(1, "ball should be hidden when pitch time is zero");
+
+        reset_dut();
+        @(negedge pclk);
+        valid = 1'b1;
+        h_cnt = 10'd240;
+        v_cnt = 10'd276;
+        #1;
+        if (!dut.in_object)
+            $fatal(1, "scaled bat should include its 19th display row");
+        v_cnt = 10'd277;
+        #1;
+        if (dut.in_object)
+            $fatal(1, "scaled bat should end after its 19 display rows");
 
         $display("vga_render_live_test passed");
         $finish;

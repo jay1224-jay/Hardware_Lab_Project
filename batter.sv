@@ -73,6 +73,7 @@ module batter #(
     localparam integer TEST_FLIGHT_FRAMES = 60;
     localparam integer TEST_HOLD_END_FRAME = 72;
     localparam integer TEST_CYCLE_FRAMES = 90;
+    localparam integer TEST_INTERMISSION_FRAMES = 180;
 
     assign test_frame_end = valid && (h_cnt == 10'd639) &&
                             (v_cnt == 10'd479);
@@ -81,15 +82,32 @@ module batter #(
         if (TEST_BALL_ANIMATION) begin : test_ball_source
             logic [6:0] frame_count;
             logic [6:0] flight_frame;
+            logic [7:0] intermission_frame_count;
+            logic intermission_active;
 
             always_ff @(posedge pclk) begin
-                if (rst)
+                if (rst) begin
                     frame_count <= 7'd0;
-                else if (test_frame_end) begin
-                    if (frame_count == TEST_CYCLE_FRAMES - 1)
+                    intermission_frame_count <= 8'd0;
+                    intermission_active <= 1'b0;
+                end else if (renderer_miss) begin
+                    frame_count <= 7'd0;
+                    intermission_frame_count <= 8'd0;
+                    intermission_active <= 1'b1;
+                end else if (test_frame_end) begin
+                    if (intermission_active) begin
+                        if (intermission_frame_count == TEST_INTERMISSION_FRAMES - 1) begin
+                            frame_count <= 7'd0;
+                            intermission_frame_count <= 8'd0;
+                            intermission_active <= 1'b0;
+                        end else begin
+                            intermission_frame_count <= intermission_frame_count + 8'd1;
+                        end
+                    end else if (frame_count == TEST_CYCLE_FRAMES - 1) begin
                         frame_count <= 7'd0;
-                    else
+                    end else begin
                         frame_count <= frame_count + 7'd1;
+                    end
                 end
             end
 
@@ -99,12 +117,13 @@ module batter #(
                 source_ball_x = 10'd300 + (flight_frame / 3);
                 source_ball_y = 10'd195 + ((flight_frame * 7) / 6);
 
-                if (frame_count <= TEST_FLIGHT_FRAMES)
-                    source_pitch_time_ms = frame_count * 11'd17;
-                else if (frame_count < TEST_HOLD_END_FRAME)
-                    source_pitch_time_ms = TEST_FLIGHT_FRAMES * 11'd17;
-                else
+                if (intermission_active) begin
                     source_pitch_time_ms = 11'd0;
+                end else if (frame_count <= TEST_HOLD_END_FRAME) begin
+                    source_pitch_time_ms = frame_count * 11'd17;
+                end else begin
+                    source_pitch_time_ms = 11'd0;
+                end
             end
         end else begin : live_ball_source
             always_comb begin

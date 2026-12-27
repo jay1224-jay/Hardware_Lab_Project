@@ -32,15 +32,18 @@ module vga_render #(
     localparam integer HIT_IMAGE_W = 200;
     localparam integer HIT_IMAGE_H = 150;
     localparam integer IMAGE_W = 150;
-    localparam integer IMAGE_H = 15;
+    localparam integer BAT_BITMAP_H = 15;
+    localparam integer IMAGE_H = (BAT_BITMAP_H * 5 + 3) / 4;
     localparam integer ZONE_CENTER_X = 320;
     localparam integer ZONE_CENTER_Y = 275;
     localparam integer ZONE_SIZE = 110;
     localparam integer ZONE_BORDER = 4;
     localparam integer BALL_RADIUS = 4;
-    localparam integer BALL_FLIGHT_START_X = ZONE_CENTER_X;
-    localparam integer BALL_FLIGHT_START_Y = ZONE_CENTER_Y;
-    localparam integer BALL_FLIGHT_END_X = 500;
+    localparam integer BALL_HIT_START_Y = 390;
+    localparam integer BALL_FLIGHT_END_Y = 220;
+    localparam logic [1:0] HIT_LEFT = 2'd0;
+    localparam logic [1:0] HIT_STRAIGHT = 2'd1;
+    localparam logic [1:0] HIT_RIGHT = 2'd2;
 
     logic [9:0] canvas_x;
     logic [8:0] canvas_y;
@@ -62,10 +65,22 @@ module vga_render #(
     logic [7:0] ball_progress = 8'd0;
     logic [20:0] ball_distance_squared;
     logic [7:0] ball_radius_squared;
-    logic [16:0] ball_x_product;
+    logic [17:0] flight_x_product;
+    logic signed [19:0] flight_y_product;
+    logic [11:0] ball_shrink_product;
     logic [15:0] ball_curve_product;
-    logic [8:0] flight_ball_x;
-    logic [8:0] flight_ball_y;
+    logic [9:0] flight_start_x;
+    logic [9:0] flight_start_y;
+    logic [9:0] flight_end_x;
+    logic [9:0] flight_x_delta;
+    logic signed [10:0] flight_y_delta;
+    logic signed [10:0] flight_y_linear;
+    logic signed [10:0] flight_y_value;
+    logic [8:0] flight_curve_height;
+    logic [9:0] flight_ball_x;
+    logic [9:0] flight_ball_y;
+    logic [1:0] hit_direction;
+    logic [1:0] flight_direction;
     logic in_canvas;
     logic in_ball;
     logic in_hit_image;
@@ -124,7 +139,7 @@ module vga_render #(
         bat_addr = 12'd0;
         if ((canvas_x >= object_x) && (canvas_x < object_x + IMAGE_W) &&
             (canvas_y >= object_y) && (canvas_y < object_y + IMAGE_H))
-            bat_addr = ((canvas_y - object_y) * IMAGE_W) +
+            bat_addr = (((canvas_y - object_y) * BAT_BITMAP_H) / IMAGE_H) * IMAGE_W +
                        (IMAGE_W - 1 - canvas_x + object_x);
         zone_border =
             (canvas_x >= ZONE_CENTER_X - ZONE_SIZE / 2) &&
@@ -135,16 +150,44 @@ module vga_render #(
              (canvas_x >= ZONE_CENTER_X + ZONE_SIZE / 2 - ZONE_BORDER) ||
              (canvas_y < ZONE_CENTER_Y - ZONE_SIZE / 2 + ZONE_BORDER) ||
              (canvas_y >= ZONE_CENTER_Y + ZONE_SIZE / 2 - ZONE_BORDER));
-        ball_x_product = {9'd0, ball_progress} *
-                         (BALL_FLIGHT_END_X - BALL_FLIGHT_START_X + 1);
         ball_curve_product = {8'd0, ball_progress} *
                              {8'd0, (8'd255 - ball_progress)};
-        flight_ball_x = BALL_FLIGHT_START_X + ball_x_product[16:8];
-        flight_ball_y = BALL_FLIGHT_START_Y - ball_curve_product[14:7];
-        ball_center_x = scene2 ? {1'b0, flight_ball_x} : ball_x;
-        ball_center_y = scene2 ? {1'b0, flight_ball_y} : ball_y;
-        ball_radius = BALL_RADIUS;
-        if (!scene2) begin
+        ball_shrink_product = {4'd0, ball_progress} * 4'd9;
+        case (flight_direction)
+            HIT_LEFT: flight_end_x = 10'd120;
+            HIT_STRAIGHT: flight_end_x = 10'd320;
+            HIT_RIGHT: flight_end_x = 10'd520;
+            default: flight_end_x = 10'd320;
+        endcase
+        if (flight_end_x >= flight_start_x)
+            flight_x_delta = flight_end_x - flight_start_x;
+        else
+            flight_x_delta = flight_start_x - flight_end_x;
+        flight_x_product = {10'd0, ball_progress} * {8'd0, flight_x_delta};
+        flight_y_delta = BALL_FLIGHT_END_Y - $signed({1'b0, flight_start_y});
+        flight_y_product =
+            $signed({{9{flight_y_delta[10]}}, flight_y_delta}) *
+            $signed({12'd0, ball_progress});
+        flight_y_linear = $signed({1'b0, flight_start_y}) +
+                          (flight_y_product >>> 8);
+        flight_curve_height = ball_curve_product[14:7];
+        flight_y_value = flight_y_linear - $signed({2'd0, flight_curve_height});
+        if (ball_progress == 8'hFF) begin
+            flight_ball_x = flight_end_x;
+            flight_ball_y = BALL_FLIGHT_END_Y;
+        end else begin
+            if (flight_end_x >= flight_start_x)
+                flight_ball_x = flight_start_x + flight_x_product[17:8];
+            else
+                flight_ball_x = flight_start_x - flight_x_product[17:8];
+            flight_ball_y = flight_y_value[9:0];
+        end
+        ball_center_x = scene2 ? flight_ball_x : ball_x;
+        ball_center_y = scene2 ? flight_ball_y : ball_y;
+        if (scene2) begin
+            ball_radius = 4'd12 - ball_shrink_product[11:8];
+        end else begin
+            ball_radius = BALL_RADIUS;
             if (pitch_time_ms >= 11'd1000)
                 ball_radius = 4'd12;
             else if (pitch_time_ms >= 11'd875)
@@ -194,15 +237,25 @@ module vga_render #(
     always_ff @(posedge pclk) begin
         if (reset) begin
             ball_progress <= 8'd0;
-        end else if (scene2) begin
-            if (frame_end && (ball_progress != 8'hFF)) begin
+            flight_start_x <= ZONE_CENTER_X;
+            flight_start_y <= ZONE_CENTER_Y;
+            flight_direction <= HIT_STRAIGHT;
+        end else begin
+            if (hit_pulse) begin
+                flight_start_x <= ball_center_x;
+                // The hit scene is a behind-the-plate view, so contact starts near home plate.
+                flight_start_y <= BALL_HIT_START_Y;
+                flight_direction <= hit_direction;
+            end
+
+            if (scene2 && frame_end && (ball_progress != 8'hFF)) begin
                 if (ball_progress >= 8'd254)
                     ball_progress <= 8'hFF;
                 else
                     ball_progress <= ball_progress + 8'd2;
+            end else if (!scene2) begin
+                ball_progress <= 8'd0;
             end
-        end else begin
-            ball_progress <= 8'd0;
         end
     end
 
@@ -222,7 +275,8 @@ module vga_render #(
         .bat_x(object_x),
         .bat_y(object_y),
         .hit_pulse(hit_pulse),
-        .miss_pulse(miss_pulse)
+        .miss_pulse(miss_pulse),
+        .hit_direction(hit_direction)
     );
 
     // Align dynamic overlays with the synchronous background BRAM pixel.
