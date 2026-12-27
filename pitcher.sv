@@ -60,9 +60,11 @@ module pitcher (
     parameter RESULT_3B     = 3'd5;
     parameter RESULT_HR     = 3'd6;
     //counter
-    logic [3:0] type_hold_cnt; // 15/60 = 0.25秒 
+    logic [3:0] type_hold_cnt; // 15/60 = 0.25秒
     logic [3:0] move_cd;       
     logic       circle_cd;
+    logic       tx_busy_seen;
+    logic       aim_packet_sent;
     logic [6:0] show_cnt;
 
     always_ff @(posedge clk) begin
@@ -78,6 +80,8 @@ module pitcher (
             type_hold_cnt   <= 4'd0;
             move_cd         <= 4'd0;
             circle_cd       <= 1'b0;
+            tx_busy_seen    <= 1'b0;
+            aim_packet_sent <= 1'b0;
             show_cnt        <= 7'd0;
             balls           <= 2'd0;
             strikes         <= 2'd0;
@@ -108,7 +112,7 @@ module pitcher (
                         end
 
                         if (tick_60hz) begin
-                            if (type_hold_cnt >= 4'd15) begin
+                            if (type_hold_cnt >= 4'd14) begin
                                 type_hold_cnt <= 4'd0;
                                 aim_x         <= 5'd16;
                                 aim_y         <= 5'd16;
@@ -152,9 +156,11 @@ module pitcher (
                                 aim_x <= 5'd16;
                                 aim_y <= 5'd16;
                                 if (!tx_busy) begin
-                                    accuracy_val <= 3'd7;
-                                    tx_data  <= {7'd0, 3'd7, pitch_type};
+                                    accuracy_val <= circle_val[3:1];
+                                    tx_data  <= {7'd0, circle_val[3:1], pitch_type};
                                     tx_start <= 1'b1;
+                                    tx_busy_seen <= 1'b0;
+                                    aim_packet_sent <= 1'b0;
                                     state    <= STATE_SEND_AIM;
                                 end
                             end else begin
@@ -168,14 +174,23 @@ module pitcher (
                         accuracy_val <= circle_val[3:1];
                         tx_data      <= {7'd0, circle_val[3:1], pitch_type};
                         tx_start     <= 1'b1;
+                        tx_busy_seen <= 1'b0;
+                        aim_packet_sent <= 1'b0;
                         state        <= STATE_SEND_AIM;
                     end
                 end
                 STATE_SEND_AIM: begin
-                    if (!tx_busy) begin
-                        tx_data  <= {2'd0, aim_x, aim_y};
-                        tx_start <= 1'b1;
-                        state    <= STATE_WAIT;
+                    if (tx_busy) begin
+                        tx_busy_seen <= 1'b1;
+                    end else if (tx_busy_seen) begin
+                        tx_busy_seen <= 1'b0;
+                        if (!aim_packet_sent) begin
+                            tx_data         <= {2'd0, aim_x, aim_y};
+                            tx_start        <= 1'b1;
+                            aim_packet_sent <= 1'b1;
+                        end else begin
+                            state <= STATE_WAIT;
+                        end
                     end
                 end
                 STATE_WAIT: begin
@@ -191,15 +206,8 @@ module pitcher (
                             if (balls == 2'd3) begin
                                 balls   <= 2'd0;
                                 strikes <= 2'd0;
-                                if (bases == 3'b111) begin               //111
-                                    score <= score + 4'd1;
-                                end else if (bases[0] && bases[1]) begin //011
-                                    bases <= 3'b111;
-                                end else if (bases[0]) begin             //001、101
-                                    bases[1] <= 1'b1;
-                                end else begin
-                                    bases[0] <= 1'b1;                    //000、010、100、110
-                                end
+                                score <= score + bases[2];
+                                bases <= {bases[1], bases[0], 1'b1};
                             end else begin
                                 balls <= balls + 2'd1;
                             end

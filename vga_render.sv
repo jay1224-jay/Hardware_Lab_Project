@@ -28,8 +28,6 @@ module vga_render #(
     localparam integer CANVAS_H = 480;
     localparam integer HIT_IMAGE_W = 200;
     localparam integer HIT_IMAGE_H = 150;
-    localparam integer HIT_IMAGE_X = (CANVAS_W - HIT_IMAGE_W) / 2;
-    localparam integer HIT_IMAGE_Y = (CANVAS_H - HIT_IMAGE_H) / 2;
     localparam integer IMAGE_W = 150;
     localparam integer IMAGE_H = 15;
     localparam integer ZONE_CENTER_X = 320;
@@ -121,15 +119,12 @@ module vga_render #(
         object_y = {image_y, 1'b0};
         // The indexed BRAM stores one 4-bit palette index per 640x480 pixel.
         background_addr = (canvas_y * 19'd640) + canvas_x;
-        in_hit_image = scene2 && valid &&
-                       (canvas_x >= HIT_IMAGE_X) &&
-                       (canvas_x < HIT_IMAGE_X + HIT_IMAGE_W) &&
-                       (canvas_y >= HIT_IMAGE_Y) &&
-                       (canvas_y < HIT_IMAGE_Y + HIT_IMAGE_H);
+        // Scale the 200x150 hit image across the full 640x480 raster.
+        in_hit_image = scene2 && valid && in_canvas;
         hit_image_addr = 15'd0;
         if (in_hit_image)
-            hit_image_addr = ((canvas_y - HIT_IMAGE_Y) * HIT_IMAGE_W) +
-                             (canvas_x - HIT_IMAGE_X);
+            hit_image_addr = ((canvas_y * HIT_IMAGE_H) / CANVAS_H) * HIT_IMAGE_W +
+                             ((canvas_x * HIT_IMAGE_W) / CANVAS_W);
         bat_addr = 12'd0;
         if ((canvas_x >= object_x) && (canvas_x < object_x + IMAGE_W) &&
             (canvas_y >= object_y) && (canvas_y < object_y + IMAGE_H))
@@ -269,9 +264,9 @@ module vga_render #(
         end else begin
             background_valid_q <= valid && in_canvas;
             hit_image_q <= in_hit_image;
-            zone_border_q <= valid && zone_border;
+            zone_border_q <= valid && zone_border && !scene2;
             in_ball_q <= in_ball;
-            in_object_q <= valid && in_object;
+            in_object_q <= valid && in_object && !scene2;
             bat_hollow_q <= bat_hollow;
         end
     end

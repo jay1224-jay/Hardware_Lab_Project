@@ -50,6 +50,8 @@ module pitcher_top (
     // ==========================================
     logic [8:0] jstk_x;
     logic [7:0] jstk_y;
+    logic [9:0] jstk_x_axis;
+    logic [7:0] jstk_y_axis;
     logic [7:0] jstk_btn;
 
     joystick u_joystick (
@@ -61,28 +63,53 @@ module pitcher_top (
         .cs         (JSTK_CS),
         .x_position (jstk_x),
         .y_position (jstk_y),
+        .x_axis     (jstk_x_axis),
+        .y_axis     (jstk_y_axis),
         .buttons    (jstk_btn)
     );
 
-    // 轉成 pitcher 需要的方向訊號 (中心 X=120, Y=172，死區 ±10)
+    // The pitcher uses live stick axes, not the batter's integrated cursor.
+    // JSTK center is approximately X=512, Y=128; hysteresis-sized dead zones
+    // prevent small ADC noise from generating repeated aim steps.
     logic up, down, left, right, enter;
-    assign up    = (jstk_y < 8'd162);
-    assign down  = (jstk_y > 8'd182);
-    assign left  = (jstk_x < 9'd110);
-    assign right = (jstk_x > 9'd130);
+    assign up    = (jstk_y_axis < 8'd116);
+    assign down  = (jstk_y_axis > 8'd140);
+    assign left  = (jstk_x_axis > 10'd552);
+    assign right = (jstk_x_axis < 10'd472);
 
-    // 按鍵正緣偵測，避免按住一次跳過多個狀態
-    logic btn_prev;
+    // Debounce and edge-detect the JSTK trigger button like the batter controls.
+    logic btn_meta, btn_sync, btn_debounced, btn_prev;
+    logic [19:0] btn_count;
+    localparam integer BTN_DEBOUNCE_CYCLES = 1000000;
     always_ff @(posedge clk) begin
-        if (rst) btn_prev <= 1'b0;
-        else     btn_prev <= jstk_btn[0];
+        if (rst) begin
+            btn_meta      <= 1'b0;
+            btn_sync      <= 1'b0;
+            btn_debounced <= 1'b0;
+            btn_prev      <= 1'b0;
+            btn_count     <= 20'd0;
+        end else begin
+            btn_meta <= jstk_btn[0];
+            btn_sync <= btn_meta;
+            btn_prev <= btn_debounced;
+
+            if (btn_sync == btn_debounced) begin
+                btn_count <= 20'd0;
+            end else if (btn_count == BTN_DEBOUNCE_CYCLES - 1) begin
+                btn_debounced <= btn_sync;
+                btn_count <= 20'd0;
+            end else begin
+                btn_count <= btn_count + 20'd1;
+            end
+        end
     end
-    assign enter = jstk_btn[0] && !btn_prev;
+    assign enter = btn_debounced && !btn_prev;
 
     // ==========================================
     // 3. 投手邏輯 (pitcher.sv)
     // ==========================================
     logic        tx_start;
+    logic        tx_busy;
     logic [11:0] tx_data;
     logic        rx_start;
     logic [11:0] rx_data;
@@ -97,6 +124,25 @@ module pitcher_top (
     logic [2:0]  result, zone;
     logic        half_inning_end;
 
+    // Local stand-in for the PMOD transmitter during single-board testing.
+    logic [2:0] tx_mock_count;
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            tx_busy       <= 1'b0;
+            tx_mock_count <= 3'd0;
+        end else if (!tx_busy && tx_start) begin
+            tx_busy       <= 1'b1;
+            tx_mock_count <= 3'd4;
+        end else if (tx_busy) begin
+            if (tx_mock_count == 3'd1) begin
+                tx_busy       <= 1'b0;
+                tx_mock_count <= 3'd0;
+            end else begin
+                tx_mock_count <= tx_mock_count - 3'd1;
+            end
+        end
+    end
+
     pitcher u_pitcher (
         .clk             (clk),
         .rst             (rst),
@@ -107,7 +153,7 @@ module pitcher_top (
         .left            (left),
         .right           (right),
         .enter           (enter),
-        .tx_busy         (1'b0),
+        .tx_busy         (tx_busy),
         .tx_start        (tx_start),
         .tx_data         (tx_data),
         .rx_start        (rx_start),
@@ -180,6 +226,62 @@ module pitcher_top (
     // ==========================================
     logic       valid;
     logic [9:0] h_cnt, v_cnt;
+    logic       vsync_d;
+    logic [2:0] frame_UI_state;
+    logic [1:0] frame_pitch_type;
+    logic [4:0] frame_aim_x, frame_aim_y;
+    logic [3:0] frame_circle_val;
+    logic [2:0] frame_accuracy_val;
+    logic       frame_pitch_active;
+    logic signed [10:0] frame_ball_x, frame_ball_y;
+    logic [5:0] frame_ball_r;
+    logic [1:0] frame_balls, frame_strikes, frame_outs;
+    logic [2:0] frame_bases;
+    logic [3:0] frame_score;
+    logic [2:0] frame_result;
+
+    // Keep all render inputs stable for each active VGA frame.
+    always_ff @(posedge pclk) begin
+        if (rst) begin
+            vsync_d            <= 1'b1;
+            frame_UI_state     <= 3'd0;
+            frame_pitch_type   <= 2'd0;
+            frame_aim_x        <= 5'd16;
+            frame_aim_y        <= 5'd16;
+            frame_circle_val   <= 4'd15;
+            frame_accuracy_val <= 3'd7;
+            frame_pitch_active <= 1'b0;
+            frame_ball_x       <= 11'sd320;
+            frame_ball_y       <= 11'sd180;
+            frame_ball_r       <= 6'd16;
+            frame_balls        <= 2'd0;
+            frame_strikes      <= 2'd0;
+            frame_outs         <= 2'd0;
+            frame_bases         <= 3'd0;
+            frame_score         <= 4'd0;
+            frame_result        <= 3'd0;
+        end else begin
+            vsync_d <= vsync;
+            if (vsync && !vsync_d) begin
+                frame_UI_state     <= UI_state;
+                frame_pitch_type   <= pitch_type;
+                frame_aim_x        <= aim_x;
+                frame_aim_y        <= aim_y;
+                frame_circle_val   <= circle_val;
+                frame_accuracy_val <= accuracy_val;
+                frame_pitch_active <= pitch_active;
+                frame_ball_x       <= ball_x;
+                frame_ball_y       <= ball_y;
+                frame_ball_r       <= ball_r;
+                frame_balls        <= balls;
+                frame_strikes      <= strikes;
+                frame_outs         <= outs;
+                frame_bases         <= bases;
+                frame_score         <= score;
+                frame_result        <= result;
+            end
+        end
+    end
 
     vga_controller u_vga_controller (
         .pclk  (pclk),
@@ -192,7 +294,7 @@ module pitcher_top (
     );
 
     // ==========================================
-    // 6. VGA 畫面渲染 (純淨無 BRAM 版 vga_render.sv)
+    // 6. VGA 畫面渲染 (pitcher_render.sv)
     // ==========================================
     vga_render_pitch u_vga_render (
         .pclk        (pclk),
@@ -200,24 +302,32 @@ module pitcher_top (
         .valid       (valid),
         .h_cnt       (h_cnt),
         .v_cnt       (v_cnt),
-        .UI_state    (UI_state),
-        .aim_x       (aim_x),
-        .aim_y       (aim_y),
-        .circle_val  (circle_val),
-        .ball_active (pitch_active),
-        .ball_x      (ball_x),
-        .ball_y      (ball_y),
-        .ball_r      (ball_r),
+        .UI_state    (frame_UI_state),
+        .pitch_type  (frame_pitch_type),
+        .aim_x       (frame_aim_x),
+        .aim_y       (frame_aim_y),
+        .circle_val  (frame_circle_val),
+        .accuracy_val(frame_accuracy_val),
+        .ball_active (frame_pitch_active),
+        .ball_x      (frame_ball_x),
+        .ball_y      (frame_ball_y),
+        .ball_r      (frame_ball_r),
+        .balls       (frame_balls),
+        .strikes     (frame_strikes),
+        .outs         (frame_outs),
+        .bases        (frame_bases),
+        .score        (frame_score),
+        .result       (frame_result),
         .vga_r       (vgaRed),
         .vga_g       (vgaGreen),
         .vga_b       (vgaBlue)
     );
 
     always_comb begin
-        LED[0] = image_y_sync < 8'd164;
-        LED[1] = image_x_sync < 9'd112;
-        LED[2] = image_x_sync > 9'd128;
-        LED[3] = image_y_sync > 8'd180;
+        LED[0] = up;
+        LED[1] = left;
+        LED[2] = right;
+        LED[3] = down;
     end
 
 endmodule
