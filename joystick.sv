@@ -11,6 +11,8 @@ module joystick #(
     output logic       cs,
     output logic [8:0] x_position,
     output logic [7:0] y_position,
+    output logic [9:0] x_axis,
+    output logic [7:0] y_axis,
     output logic [7:0] buttons
 );
 
@@ -127,6 +129,8 @@ module joystick #(
 
     assign mosi       = 1'b0;   // LEDs are not controlled
     assign y_filtered = y_acc[11:4];
+    assign x_axis     = x_raw;
+    assign y_axis     = y_filtered;
 
     // Smooth vertical noise
     always_ff @(posedge clk) begin

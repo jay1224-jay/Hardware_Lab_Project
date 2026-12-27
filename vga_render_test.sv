@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-module vga_render_pitch (
+module vga_render_pitch_legacy (
     input  logic               pclk,
     input  logic               reset,
     input  logic               valid,

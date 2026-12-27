@@ -1,4 +1,4 @@
-module trajectiry_test(
+module trajectory_test(
     input  logic        clk,
     input  logic        rst,
 
@@ -8,7 +8,7 @@ module trajectiry_test(
 
     output logic signed [10:0] ball_x,
     output logic signed [10:0] ball_y,
-    output logic [5:0] ball_r,
+    output logic [5:0] ball_r
 );
     parameter PITCH_FRAMES = 60;       // 投球飛行 0.8 秒
     
