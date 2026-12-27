@@ -18,6 +18,7 @@ module vga_render #(
     input  logic [8:0]  image_x,
     input  logic [7:0]  image_y,
     input  logic        scene2,
+    input  logic        debug_mode,
     input  logic        swing_pulse,
     input  logic        bat_hollow,
     output logic        hit_pulse,
@@ -34,6 +35,9 @@ module vga_render #(
     localparam integer IMAGE_W = 150;
     localparam integer BAT_BITMAP_H = 15;
     localparam integer IMAGE_H = (BAT_BITMAP_H * 5 + 3) / 4;
+    localparam integer HITTABLE_PERCENT = 60;
+    localparam integer HITTABLE_WIDTH = (IMAGE_W * HITTABLE_PERCENT) / 100;
+    localparam integer DEBUG_TRACE_POINTS = 17;
     localparam integer ZONE_CENTER_X = 320;
     localparam integer ZONE_CENTER_Y = 275;
     localparam integer ZONE_SIZE = 110;
@@ -65,6 +69,8 @@ module vga_render #(
     logic [7:0] ball_progress = 8'd0;
     logic [20:0] ball_distance_squared;
     logic [7:0] ball_radius_squared;
+    logic [9:0] debug_marker_inner_radius;
+    logic [9:0] debug_marker_outer_radius;
     logic [17:0] flight_x_product;
     logic signed [19:0] flight_y_product;
     logic [11:0] ball_shrink_product;
@@ -84,6 +90,11 @@ module vga_render #(
     logic in_canvas;
     logic in_ball;
     logic in_hit_image;
+    logic in_debug_hittable_region;
+    logic in_debug_hittable_outline;
+    logic in_debug_ball_marker;
+    logic in_debug_ball_red;
+    logic in_debug_path_trace;
     logic zone_border;
     logic in_object;
     logic background_valid_q;
@@ -92,7 +103,20 @@ module vga_render #(
     logic in_ball_q;
     logic in_object_q;
     logic bat_hollow_q;
+    logic debug_mode_q;
+    logic debug_hittable_q;
+    logic debug_hittable_outline_q;
+    logic debug_ball_marker_q;
+    logic debug_ball_red_q;
+    logic debug_path_trace_q;
     logic frame_end;
+    logic [9:0] trace_dx, trace_dy;
+    logic [4:0] trajectory_trace_count;
+    logic trajectory_trace_complete;
+    logic [9:0] trajectory_trace_x [0:DEBUG_TRACE_POINTS-1];
+    logic [9:0] trajectory_trace_y [0:DEBUG_TRACE_POINTS-1];
+    integer trace_pixel_index;
+    integer trace_store_index;
 
     assign frame_end = valid && (h_cnt == CANVAS_W - 1) &&
                        (v_cnt == CANVAS_H - 1);
@@ -228,6 +252,51 @@ module vga_render #(
                     (canvas_x < object_x + IMAGE_W) &&
                     (canvas_y >= object_y) &&
                     (canvas_y < object_y + IMAGE_H);
+
+        in_debug_hittable_region = debug_mode && !scene2 && valid &&
+                                   (canvas_x >= object_x) &&
+                                   (canvas_x < object_x + HITTABLE_WIDTH) &&
+                                   (canvas_y >= object_y) &&
+                                   (canvas_y < object_y + IMAGE_H);
+        in_debug_hittable_outline = in_debug_hittable_region &&
+                                    ((canvas_x < object_x + 2) ||
+                                     (canvas_x >= object_x + HITTABLE_WIDTH - 2) ||
+                                     (canvas_y < object_y + 2) ||
+                                     (canvas_y >= object_y + IMAGE_H - 2));
+
+        debug_marker_inner_radius = {6'd0, ball_radius} + 10'd2;
+        debug_marker_outer_radius = {6'd0, ball_radius} + 10'd8;
+        in_debug_ball_marker = debug_mode && !scene2 && valid &&
+                               (pitch_time_ms != 0) &&
+                               (((ball_dy <= 10'd1) &&
+                                 (ball_dx >= debug_marker_inner_radius) &&
+                                 (ball_dx <= debug_marker_outer_radius)) ||
+                                ((ball_dx <= 10'd1) &&
+                                 (ball_dy >= debug_marker_inner_radius) &&
+                                 (ball_dy <= debug_marker_outer_radius)));
+        in_debug_ball_red = debug_mode && !scene2 &&
+                            (pitch_time_ms >= 11'd900) &&
+                            (pitch_time_ms <= 11'd1100);
+
+        in_debug_path_trace = 1'b0;
+        trace_dx = 10'd0;
+        trace_dy = 10'd0;
+        if (debug_mode && scene2 && valid) begin
+            for (trace_pixel_index = 0;
+                 trace_pixel_index < DEBUG_TRACE_POINTS;
+                 trace_pixel_index = trace_pixel_index + 1) begin
+                if (trace_pixel_index < trajectory_trace_count) begin
+                    trace_dx = (canvas_x >= trajectory_trace_x[trace_pixel_index]) ?
+                               canvas_x - trajectory_trace_x[trace_pixel_index] :
+                               trajectory_trace_x[trace_pixel_index] - canvas_x;
+                    trace_dy = (canvas_y >= trajectory_trace_y[trace_pixel_index]) ?
+                               canvas_y - trajectory_trace_y[trace_pixel_index] :
+                               trajectory_trace_y[trace_pixel_index] - canvas_y;
+                    if ((trace_dx <= 10'd2) && (trace_dy <= 10'd2))
+                        in_debug_path_trace = 1'b1;
+                end
+            end
+        end
     end
 
     always_comb begin
@@ -259,9 +328,37 @@ module vga_render #(
         end
     end
 
+    always_ff @(posedge pclk) begin
+        if (reset) begin
+            trajectory_trace_count <= 5'd0;
+            trajectory_trace_complete <= 1'b0;
+        end else if (!scene2) begin
+            trajectory_trace_count <= 5'd0;
+            trajectory_trace_complete <= 1'b0;
+        end else if (frame_end && !trajectory_trace_complete &&
+                     ((ball_progress[3:0] == 4'd0) ||
+                      (ball_progress == 8'hFF))) begin
+            for (trace_store_index = DEBUG_TRACE_POINTS - 1;
+                 trace_store_index > 0;
+                 trace_store_index = trace_store_index - 1) begin
+                trajectory_trace_x[trace_store_index] <=
+                    trajectory_trace_x[trace_store_index - 1];
+                trajectory_trace_y[trace_store_index] <=
+                    trajectory_trace_y[trace_store_index - 1];
+            end
+            trajectory_trace_x[0] <= flight_ball_x;
+            trajectory_trace_y[0] <= flight_ball_y;
+            if (trajectory_trace_count < DEBUG_TRACE_POINTS)
+                trajectory_trace_count <= trajectory_trace_count + 5'd1;
+            if (ball_progress == 8'hFF)
+                trajectory_trace_complete <= 1'b1;
+        end
+    end
+
     batter_collision #(
         .BAT_WIDTH(IMAGE_W),
-        .BAT_HEIGHT(IMAGE_H)
+        .BAT_HEIGHT(IMAGE_H),
+        .HITTABLE_PERCENT(HITTABLE_PERCENT)
     ) collision_detector (
         .pclk(pclk),
         .reset(reset),
@@ -288,6 +385,12 @@ module vga_render #(
             in_ball_q <= 1'b0;
             in_object_q <= 1'b0;
             bat_hollow_q <= 1'b0;
+            debug_mode_q <= 1'b0;
+            debug_hittable_q <= 1'b0;
+            debug_hittable_outline_q <= 1'b0;
+            debug_ball_marker_q <= 1'b0;
+            debug_ball_red_q <= 1'b0;
+            debug_path_trace_q <= 1'b0;
         end else begin
             background_valid_q <= valid && in_canvas;
             hit_image_q <= in_hit_image;
@@ -295,6 +398,12 @@ module vga_render #(
             in_ball_q <= in_ball;
             in_object_q <= valid && in_object && !scene2;
             bat_hollow_q <= bat_hollow;
+            debug_mode_q <= debug_mode;
+            debug_hittable_q <= in_debug_hittable_region;
+            debug_hittable_outline_q <= in_debug_hittable_outline;
+            debug_ball_marker_q <= in_debug_ball_marker;
+            debug_ball_red_q <= in_debug_ball_red;
+            debug_path_trace_q <= in_debug_path_trace;
         end
     end
 
@@ -322,6 +431,12 @@ module vga_render #(
             vga_b = hit_image_pixel[3:0];
         end
 
+        if (debug_path_trace_q) begin
+            vga_r = 4'h0;
+            vga_g = 4'hF;
+            vga_b = 4'hF;
+        end
+
         if (in_ball_q) begin
             vga_r = 4'hF;
             vga_g = 4'hF;
@@ -343,6 +458,37 @@ module vga_render #(
                     vga_b = bat_pixel[3:0];
                 end
             end
+        end
+
+        if (debug_hittable_q) begin
+            if (debug_hittable_outline_q) begin
+                vga_r = 4'h0;
+                vga_g = 4'hF;
+                vga_b = 4'h0;
+            end else if (in_object_q && bat_pixel != 12'hFFF &&
+                         bat_pixel != 12'hFFE) begin
+                vga_r = vga_r >> 1;
+                vga_g = 4'hF;
+                vga_b = vga_b >> 1;
+            end
+        end
+
+        if (debug_mode_q && in_ball_q) begin
+            if (debug_ball_red_q) begin
+                vga_r = 4'hF;
+                vga_g = 4'h0;
+                vga_b = 4'h0;
+            end else begin
+                vga_r = 4'hF;
+                vga_g = 4'hF;
+                vga_b = 4'hF;
+            end
+        end
+
+        if (debug_ball_marker_q) begin
+            vga_r = 4'h0;
+            vga_g = 4'hF;
+            vga_b = 4'h0;
         end
     end
 

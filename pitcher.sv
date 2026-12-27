@@ -8,10 +8,23 @@ module pitcher_test (
     input  logic        left,
     input  logic        right,
     input  logic        enter,
+<<<<<<< HEAD
 
     input  logic        pitch_done,
 
     output logic [1:0]  pitch_type,
+=======
+    //handshake.sv
+    input  logic        tx_busy, 
+    output logic        tx_start,
+    output logic [11:0] tx_data,
+    
+    input  logic        rx_start,
+    input  logic [11:0] rx_data,
+    //vga.sv / trajectory_pitcher.sv
+    output logic [2:0]  UI_state,     //VGA根據投手狀態切換畫面
+    output logic [1:0]  pitch_type,   //0: 直球、1: 曲球、2: 指叉球、3: 伸卡球
+>>>>>>> 16d5ff891b5e9d03b82b09ab572cf96b7ac6811f
     output logic [4:0]  aim_x,
     output logic [4:0]  aim_y,
     output logic        pitch_start,

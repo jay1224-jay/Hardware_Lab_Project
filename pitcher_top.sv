@@ -236,6 +236,7 @@ module top_pitch_vga (
         .LED         (LED)
     );
 
+<<<<<<< HEAD
     // 5. 軌跡計算
     logic signed [10:0] ball_x, ball_y;
     logic [5:0]         ball_r;
@@ -245,6 +246,29 @@ module top_pitch_vga (
         .clk          (clk_25m),
         .rst          (rst),
         .frame_tick   (frame_tick),
+=======
+    // ==========================================
+    // 4. 投球軌跡運算
+    // ==========================================
+    // 當 pitcher 進入 STATE_WAIT (3'd4) 時發出 1-cycle pitch_start 脈衝
+    logic [2:0] prev_state;
+    always_ff @(posedge clk) begin
+        if (rst) prev_state <= 3'd0;
+        else     prev_state <= UI_state;
+    end
+    logic pitch_start;
+    assign pitch_start = (UI_state == 3'd4) && (prev_state != 3'd4);
+
+    logic pitch_active, pitch_done;
+
+    logic signed [10:0] ball_x, ball_y;
+    logic        [5:0]  ball_r;
+
+    trajectory_pitcher u_trajectory (
+        .clk          (clk),
+        .rst          (rst),
+        .frame_tick   (tick_60hz),
+>>>>>>> 16d5ff891b5e9d03b82b09ab572cf96b7ac6811f
         .pitch_start  (pitch_start),
         .pitch_type   (pitch_type),
         .aim_x        (aim_x),

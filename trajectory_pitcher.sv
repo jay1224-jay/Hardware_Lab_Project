@@ -34,13 +34,17 @@ module trajectory_test (
     logic signed [10:0] break_x, break_y;
     logic signed [23:0] split_drop;
     logic signed [18:0] dx, dy;
+    logic signed [18:0] delta_x, delta_y;
+    logic signed [18:0] frame_progress_wide;
 
     always_comb begin
         target_x = ZONE_CX + (($signed({1'b0, aim_x}) - 11'sd16) <<< 1);
         target_y = ZONE_CY + (($signed({1'b0, aim_y}) - 11'sd16) <<< 1);
 
         // 晚期急墜因子：t^2 * (64 - t)
-        split_drop = $signed({1'b0, frame_cnt}) * $signed({1'b0, frame_cnt}) * $signed(7'd64 - frame_cnt);
+        split_drop = $signed({17'd0, frame_cnt}) *
+                     $signed({17'd0, frame_cnt}) *
+                     $signed(24'd64 - {17'd0, frame_cnt});
 
         break_x = 11'sd0;
         break_y = 11'sd0;
@@ -70,8 +74,11 @@ module trajectory_test (
             end
         endcase
 
-        dx = ((target_x - PITCH_START_X) * $signed({1'b0, frame_cnt})) >>> 6;
-        dy = ((target_y - PITCH_START_Y) * $signed({1'b0, frame_cnt})) >>> 6;
+        delta_x = target_x - PITCH_START_X;
+        delta_y = target_y - PITCH_START_Y;
+        frame_progress_wide = $signed({12'd0, frame_cnt});
+        dx = (delta_x * frame_progress_wide) >>> 6;
+        dy = (delta_y * frame_progress_wide) >>> 6;
     end
 
     always_ff @(posedge clk) begin

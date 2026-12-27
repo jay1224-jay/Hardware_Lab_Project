@@ -58,7 +58,9 @@ The Batter FPGA is responsible for:
 - Receiving the live ball center in 640x480 VGA pixel coordinates and elapsed pitch time in milliseconds. A time of zero means no active pitch; swinging only counts as a hit from 900 through 1100 ms, and other swings count as strikes.
 - Starting with a hollow bat for positioning; `btnR` swings it solid and checks for a hit. A hit enters Scene 2, while a miss restores the hollow bat.
 
-The `batter` module defaults to `TEST_BALL_ANIMATION=1` for FPGA animation testing. It generates a ball flight from (300,195) toward (320,265), grows the ball from radius 4 to 12 pixels as it approaches, and advances the pitch time in milliseconds. On a hit, the left, center, or right 20% section of the hittable bat selects a parabolic path toward screen X=120, 320, or 520, respectively. In the behind-the-plate scene, the ball starts near home plate, arcs upward, descends toward the outfield, and shrinks with distance. A pitch that passes 1100 ms without a hit resolves as a strike; on a miss/strike, the test animation waits 180 VGA frames (about three seconds) before restarting. Set the parameter to `0` to use the `ball_x`, `ball_y`, and `pitch_time_ms` inputs instead; the upstream source should update the position during flight and clear the time to zero when no pitch is active. The inputs are sampled for display at the VGA frame boundary; the Pmod receiver and pin assignments are not part of this module interface change.
+The `batter` module defaults to `TEST_BALL_ANIMATION=1` for FPGA animation testing. It uses `trajectory_batter` to animate a center-aim pitch and automatically cycles through all four pitch types (4-seam, curve, split, and sinker). Pitch time advances in milliseconds, and the incoming ball grows from radius 4 to 12 pixels as it approaches. On a hit, the left, center, or right 20% section of the hittable bat selects a parabolic path toward screen X=120, 320, or 520, respectively. In the behind-the-plate scene, the ball starts near home plate, arcs upward, descends toward the outfield, and shrinks with distance. A pitch that passes 1100 ms without a hit resolves as a strike; on a miss/strike, the test animation waits 180 VGA frames (about three seconds) before restarting. Set the parameter to `0` to use the `ball_x`, `ball_y`, and `pitch_time_ms` inputs instead; the upstream source should update the position during flight and clear the time to zero when no pitch is active. The inputs are sampled for display at the VGA frame boundary; the Pmod receiver and pin assignments are not part of this module interface change.
+
+On the batter board, `sw[0]` enables debug overlays without changing gameplay. Scene 1 marks the current ball position with a crosshair, outlines and tints the hittable 60% of the bat, and colors the ball red from 900 through 1100 ms (white otherwise). Scene 2 shows a cyan dotted trace of the ball's parabolic flight path.
 
 ## System Architecture
 
@@ -102,7 +104,8 @@ The initial implementation focuses on transmitting ball position information fro
 ├── batter_collision.sv    # Timed ball/bat collision and miss detection
 ├── pitcher.sv             # Pitcher-side game logic
 ├── handshake.sv           # PMOD communication and handshake protocol
-├── trajectory.sv          # Ball movement and trajectory calculation
+├── trajectory_batter.sv   # Batter-view pitch trajectory and four pitch types
+├── trajectory_pitcher.sv  # Pitcher-view pitch trajectory and four pitch types
 ├── vga_main.sv             # VGA display integration
 ├── group16_proposal.pdf    # Project proposal
 └── README.md
@@ -128,6 +131,20 @@ The game renders on a 640x480 active VGA raster. Joystick positions use a
 | SystemVerilog | Hardware description and game logic |
 | Xilinx Vivado | FPGA synthesis, implementation, and programming |
 | Icarus Verilog | HDL simulation and testing |
+
+The focused incoming-pitch trajectory test can be run with:
+
+```sh
+iverilog -g2012 -DTRAJECTORY_BATTER_TEST -o trajectory_batter_test.vvp trajectory_batter.sv trajectory_batter_test.sv
+vvp trajectory_batter_test.vvp
+```
+
+The live renderer test, including the debug overlays, can be run with:
+
+```sh
+iverilog -g2012 -DVGA_RENDER_TEST -o vga_render_live_test.vvp vga_render.sv batter_collision.sv vga_render_live_test.sv
+vvp vga_render_live_test.vvp
+```
 
 ## Implementation Plan
 

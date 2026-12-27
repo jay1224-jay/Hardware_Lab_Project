@@ -6,6 +6,7 @@ module batter #(
     input  logic       JSTK_MISO,
     input  logic       btnL,
     input  logic       btnR,
+    input  logic [15:0] sw,
     input  logic [9:0] ball_x,
     input  logic [9:0] ball_y,
     input  logic [10:0] pitch_time_ms,
@@ -68,63 +69,117 @@ module batter #(
     logic       btnL_pixel_d;
     logic       btnL_deb_one;
     logic       btn_deb_one;
+    logic       debug_switch_meta;
+    logic       debug_switch_sync;
+    logic       frame_debug_mode;
 
     localparam integer BTN_DEBOUNCE_CYCLES = 1000000;
-    localparam integer TEST_FLIGHT_FRAMES = 60;
-    localparam integer TEST_HOLD_END_FRAME = 72;
-    localparam integer TEST_CYCLE_FRAMES = 90;
     localparam integer TEST_INTERMISSION_FRAMES = 180;
+    localparam integer TEST_TIME_STEP_MS = 17;
 
     assign test_frame_end = valid && (h_cnt == 10'd639) &&
                             (v_cnt == 10'd479);
 
     generate
         if (TEST_BALL_ANIMATION) begin : test_ball_source
-            logic [6:0] frame_count;
-            logic [6:0] flight_frame;
+            localparam logic [2:0] TEST_START_PITCH = 3'd0;
+            localparam logic [2:0] TEST_PITCHING = 3'd1;
+            localparam logic [2:0] TEST_WAIT_STRIKE = 3'd2;
+            localparam logic [2:0] TEST_INTERMISSION = 3'd3;
+            localparam logic [2:0] TEST_WAIT_HIT_SCENE = 3'd4;
+            localparam logic [2:0] TEST_HIT_SCENE = 3'd5;
+
+            logic [2:0] pitch_state;
+            logic [1:0] pitch_type;
             logic [7:0] intermission_frame_count;
-            logic intermission_active;
+            logic [10:0] elapsed_pitch_ms;
+            logic pitch_start;
+            logic signed [10:0] trajectory_ball_x;
+            logic signed [10:0] trajectory_ball_y;
+            logic trajectory_pitch_done;
+
+            assign pitch_start = pitch_state == TEST_START_PITCH;
 
             always_ff @(posedge pclk) begin
                 if (rst) begin
-                    frame_count <= 7'd0;
+                    pitch_state <= TEST_START_PITCH;
+                    pitch_type <= 2'd0;
                     intermission_frame_count <= 8'd0;
-                    intermission_active <= 1'b0;
+                    elapsed_pitch_ms <= 11'd0;
                 end else if (renderer_miss) begin
-                    frame_count <= 7'd0;
+                    pitch_state <= TEST_INTERMISSION;
+                    pitch_type <= pitch_type + 2'd1;
                     intermission_frame_count <= 8'd0;
-                    intermission_active <= 1'b1;
-                end else if (test_frame_end) begin
-                    if (intermission_active) begin
-                        if (intermission_frame_count == TEST_INTERMISSION_FRAMES - 1) begin
-                            frame_count <= 7'd0;
-                            intermission_frame_count <= 8'd0;
-                            intermission_active <= 1'b0;
-                        end else begin
-                            intermission_frame_count <= intermission_frame_count + 8'd1;
+                    elapsed_pitch_ms <= 11'd0;
+                end else if (renderer_hit) begin
+                    pitch_state <= TEST_WAIT_HIT_SCENE;
+                    pitch_type <= pitch_type + 2'd1;
+                    elapsed_pitch_ms <= 11'd0;
+                end else begin
+                    case (pitch_state)
+                        TEST_START_PITCH: begin
+                            pitch_state <= TEST_PITCHING;
+                            elapsed_pitch_ms <= 11'd0;
                         end
-                    end else if (frame_count == TEST_CYCLE_FRAMES - 1) begin
-                        frame_count <= 7'd0;
-                    end else begin
-                        frame_count <= frame_count + 7'd1;
-                    end
+                        TEST_PITCHING: begin
+                            if (test_frame_end)
+                                elapsed_pitch_ms <= elapsed_pitch_ms + TEST_TIME_STEP_MS;
+                            if (trajectory_pitch_done)
+                                pitch_state <= TEST_WAIT_STRIKE;
+                        end
+                        TEST_WAIT_STRIKE: begin
+                            if (test_frame_end)
+                                elapsed_pitch_ms <= elapsed_pitch_ms + TEST_TIME_STEP_MS;
+                        end
+                        TEST_INTERMISSION: begin
+                            if (test_frame_end) begin
+                                if (intermission_frame_count == TEST_INTERMISSION_FRAMES - 1) begin
+                                    pitch_state <= TEST_START_PITCH;
+                                    intermission_frame_count <= 8'd0;
+                                end else begin
+                                    intermission_frame_count <= intermission_frame_count + 8'd1;
+                                end
+                            end
+                        end
+                        TEST_WAIT_HIT_SCENE: begin
+                            if (frame_scene2)
+                                pitch_state <= TEST_HIT_SCENE;
+                        end
+                        TEST_HIT_SCENE: begin
+                            if (!frame_scene2) begin
+                                pitch_state <= TEST_INTERMISSION;
+                                intermission_frame_count <= 8'd0;
+                            end
+                        end
+                        default: pitch_state <= TEST_START_PITCH;
+                    endcase
                 end
             end
 
             always_comb begin
-                flight_frame = (frame_count < TEST_FLIGHT_FRAMES) ?
-                               frame_count : TEST_FLIGHT_FRAMES;
-                source_ball_x = 10'd300 + (flight_frame / 3);
-                source_ball_y = 10'd195 + ((flight_frame * 7) / 6);
-
-                if (intermission_active) begin
-                    source_pitch_time_ms = 11'd0;
-                end else if (frame_count <= TEST_HOLD_END_FRAME) begin
-                    source_pitch_time_ms = frame_count * 11'd17;
-                end else begin
-                    source_pitch_time_ms = 11'd0;
-                end
+                source_ball_x = trajectory_ball_x[9:0];
+                source_ball_y = trajectory_ball_y[9:0];
+                source_pitch_time_ms = elapsed_pitch_ms;
             end
+
+            trajectory_batter #(
+                .PITCH_DELAY_FRAMES(0),
+                .PITCH_TRAVEL_FRAMES(60)
+            ) test_trajectory (
+                .clk(pclk),
+                .rst(rst),
+                .frame_tick(test_frame_end),
+                .pitch_start(pitch_start),
+                .pitch_reset(renderer_hit || renderer_miss),
+                .pitch_type(pitch_type),
+                .aim_x(5'd16),
+                .aim_y(5'd16),
+                .ball_x(trajectory_ball_x),
+                .ball_y(trajectory_ball_y),
+                .ball_r(),
+                .pitch_active(),
+                .pitch_done(trajectory_pitch_done)
+            );
         end else begin : live_ball_source
             always_comb begin
                 source_ball_x = ball_x;
@@ -218,7 +273,12 @@ module batter #(
             btnR_pixel_meta <= 1'b0;
             btnR_pixel_sync <= 1'b0;
             btnR_pixel_d <= 1'b0;
+            debug_switch_meta <= 1'b0;
+            debug_switch_sync <= 1'b0;
+            frame_debug_mode <= 1'b0;
         end else begin
+            debug_switch_meta <= sw[0];
+            debug_switch_sync <= debug_switch_meta;
             image_x_meta <= image_x;
             image_y_meta <= image_y;
             image_x_sync <= image_x_meta;
@@ -258,6 +318,7 @@ module batter #(
                 frame_pitch_time_ms <= pitch_time_sync;
                 frame_scene2 <= scene2_active;
                 frame_bat_hollow <= bat_hollow;
+                frame_debug_mode <= debug_switch_sync;
             end
         end
     end
@@ -289,6 +350,7 @@ module batter #(
         .image_x(frame_x),
         .image_y(frame_y),
         .scene2(frame_scene2),
+        .debug_mode(frame_debug_mode),
         .swing_pulse(btn_deb_one && !scene2_active && bat_hollow),
         .bat_hollow(frame_bat_hollow),
         .hit_pulse(renderer_hit),
@@ -307,33 +369,3 @@ module batter #(
     end
 
 endmodule
-
-/*
-logic               frame_tick;
-    logic signed [10:0] traj_ball_x, traj_ball_y;
-    logic [4:0]         traj_ball_r;
-    logic               traj_pitch_active, traj_pitch_done;
-
-    // 每幀最後一個有效 pixel 產生 1-clock 的 frame_tick
-    assign frame_tick = valid && (h_cnt == 10'd639) && (v_cnt == 10'd479);
-
-    trajectory_batter #(
-        .PITCH_DELAY_FRAMES  (180), // 若要收到 pitch_start 立刻飛出，可設為 0
-        .PITCH_TRAVEL_FRAMES (60)
-    ) u_traj_batter (
-        .clk          (pclk),
-        .rst          (rst),
-        .frame_tick   (frame_tick),
-        .pitch_start  (pitch_start),     // 接來自 handshaking 的開始投球脈衝
-        .pitch_reset  (renderer_miss),   // 揮空時重置
-        .pitch_type   (frame_pitch_type),
-        .aim_x        (frame_aim_x),
-        .aim_y        (frame_aim_y),
-        .ball_x       (traj_ball_x),
-        .ball_y       (traj_ball_y),
-        .ball_r       (traj_ball_r),
-        .pitch_active (traj_pitch_active),
-        .pitch_done   (traj_pitch_done)
-    );
-    */
-    

@@ -40,6 +40,8 @@ module trajectory_batter #(
     logic signed [23:0] split_drop;
     logic signed [10:0] pitch_break_x, pitch_break_y;
     logic signed [18:0] pitch_dx, pitch_dy;
+    logic signed [18:0] pitch_delta_x, pitch_delta_y;
+    logic signed [18:0] progress_wide;
 
     // ------------------------------------------------------------------------
     // 1. 組合邏輯：計算當前幀的球心位置與半徑
@@ -51,9 +53,9 @@ module trajectory_batter #(
 
         // 晚期急墜因子：t^2 * (60 - t)
         // 前段平飛像直球，t=40 達峰值，最後急墜進目標點
-        split_drop = $signed({1'b0, pitch_progress}) *
-                     $signed({1'b0, pitch_progress}) *
-                     $signed(7'd60 - {1'b0, pitch_progress});
+        split_drop = $signed({18'd0, pitch_progress}) *
+                     $signed({18'd0, pitch_progress}) *
+                     $signed(24'd60 - {18'd0, pitch_progress});
 
         pitch_break_x = 11'sd0;
         pitch_break_y = 11'sd0;
@@ -85,8 +87,11 @@ module trajectory_batter #(
         endcase
 
         // 線性基底位移
-        pitch_dx = ((pitch_target_x - $signed(PITCH_START_X)) * $signed({1'b0, pitch_progress})) / 19'sd60;
-        pitch_dy = ((pitch_target_y - $signed(PITCH_START_Y)) * $signed({1'b0, pitch_progress})) / 19'sd60;
+        pitch_delta_x = pitch_target_x - PITCH_START_X;
+        pitch_delta_y = pitch_target_y - PITCH_START_Y;
+        progress_wide = $signed({13'd0, pitch_progress});
+        pitch_dx = (pitch_delta_x * progress_wide) / 19'sd60;
+        pitch_dy = (pitch_delta_y * progress_wide) / 19'sd60;
     end
 
     // ------------------------------------------------------------------------
