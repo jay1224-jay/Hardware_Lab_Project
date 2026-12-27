@@ -307,3 +307,33 @@ module batter #(
     end
 
 endmodule
+
+/*
+logic               frame_tick;
+    logic signed [10:0] traj_ball_x, traj_ball_y;
+    logic [4:0]         traj_ball_r;
+    logic               traj_pitch_active, traj_pitch_done;
+
+    // 每幀最後一個有效 pixel 產生 1-clock 的 frame_tick
+    assign frame_tick = valid && (h_cnt == 10'd639) && (v_cnt == 10'd479);
+
+    trajectory_batter #(
+        .PITCH_DELAY_FRAMES  (180), // 若要收到 pitch_start 立刻飛出，可設為 0
+        .PITCH_TRAVEL_FRAMES (60)
+    ) u_traj_batter (
+        .clk          (pclk),
+        .rst          (rst),
+        .frame_tick   (frame_tick),
+        .pitch_start  (pitch_start),     // 接來自 handshaking 的開始投球脈衝
+        .pitch_reset  (renderer_miss),   // 揮空時重置
+        .pitch_type   (frame_pitch_type),
+        .aim_x        (frame_aim_x),
+        .aim_y        (frame_aim_y),
+        .ball_x       (traj_ball_x),
+        .ball_y       (traj_ball_y),
+        .ball_r       (traj_ball_r),
+        .pitch_active (traj_pitch_active),
+        .pitch_done   (traj_pitch_done)
+    );
+    */
+    
