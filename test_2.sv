@@ -87,7 +87,8 @@ module batter #(
     localparam integer TEST_INTERMISSION_FRAMES = 60;
     localparam integer TEST_TIME_STEP_MS = 17;
 
-    assign test_frame_end = valid && (h_cnt == 10'd639) && (v_cnt == 10'd479);
+    // 改用 vsync 下降緣作為每幀 (60Hz) 觸發訊號，確保閃爍與倒數穩定動作
+    assign test_frame_end = vsync_d && !vsync;
     assign packet_event   = packet_toggle_sync != packet_toggle_seen;
 
     handshake #(.WIDTH(6)) batter_handshake (
