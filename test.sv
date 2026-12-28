@@ -3,26 +3,26 @@ module top_pitch_vga (
     input  logic        rst,        // Reset
     // button
     input  logic        btnR,       // 確定球路 & 確定投球位置
-    input  logic        btnL,       // 取消重選 
-    //joystick
+    input  logic        btnL,       // 取消重選
+    // joystick
     input  logic        JSTK_MISO,
     output logic        JSTK_MOSI,
     output logic        JSTK_SCLK,
     output logic        JSTK_CS,
-    //handshake
+    // handshake
     output logic        pmod_valid,
     output logic [4:0]  pmod_tx_data,
     input  logic        pmod_ack_in,
-    //vga
+    // vga
     output logic        hsync,
     output logic        vsync,
     output logic [3:0]  vgaRed,
     output logic [3:0]  vgaGreen,
     output logic [3:0]  vgaBlue,
-    //debug
+    // debug
     output logic [15:0] LED
 );
-    // 1. 除頻 100MHz -> 25MHZ
+    // 1. 除頻 100MHz -> 25MHz
     logic clk_25m;
     clock_divider #(.n(2)) clock_divider_25m (
         .clk(clk),
@@ -74,10 +74,10 @@ module top_pitch_vga (
         end
     end
 
-    // buttun debounce and onepulse（100MHz）
+    // button debounce and onepulse（統一在 25MHz）
     logic btnR_debounced, btnL_debounced, btnR_1pulse, btnL_1pulse;
-    debounce debounce_btnR (.clk(clk), .pb(btnR), .pb_debounced(btnR_debounced));
-    debounce debounce_btnL (.clk(clk), .pb(btnL), .pb_debounced(btnL_debounced));
+    debounce debounce_btnR (.clk(clk_25m), .pb(btnR), .pb_debounced(btnR_debounced));
+    debounce debounce_btnL (.clk(clk_25m), .pb(btnL), .pb_debounced(btnL_debounced));
     one_pulse onepulse_btnR (.clk(clk_25m), .pb_in(btnR_debounced), .pb_out(btnR_1pulse));
     one_pulse onepulse_btnL (.clk(clk_25m), .pb_in(btnL_debounced), .pb_out(btnL_1pulse));
 
@@ -96,11 +96,10 @@ module top_pitch_vga (
     );
 
     always_ff @(posedge clk_25m) begin
-        if (rst) begin
+        if (rst)
             vsync_delay <= 1'b1;
-        end else begin
+        else
             vsync_delay <= vsync;
-        end
     end
 
     assign frame_tick = vsync_delay && !vsync;
@@ -110,8 +109,8 @@ module top_pitch_vga (
     logic [4:0] aim_x, aim_y;
     logic       pitch_start, pitch_done;
     logic [2:0] pitch_state;
-
     logic [15:0] pitcher_led;
+
     pitcher_test u_pitcher (
         .clk         (clk_25m),
         .rst         (rst),
@@ -120,8 +119,8 @@ module top_pitch_vga (
         .down        (down),
         .left        (left),
         .right       (right),
-        .btn_confirm (btnR_1pulse), // 用 btnR 確認球路、確認投球位置
-        .btn_cancel  (btnL_1pulse), // 用 btnL 取消重選
+        .btn_confirm (btnR_1pulse),
+        .btn_cancel  (btnL_1pulse),
         .pitch_done  (pitch_done),
         .pitch_type  (pitch_type),
         .aim_x       (aim_x),
@@ -157,13 +156,51 @@ module top_pitch_vga (
         .trail_valid  (trail_valid)
     );
 
-    // 6. 畫面渲染（預設 0:0、一二壘有人、1 壞球 / 1 好球 / 1 出局）
-    logic [3:0] away_score = 4'd0;
-    logic [3:0] home_score = 4'd0;
-    logic [1:0] sb_balls   = 2'd1;   // B: 1 綠 2 白
-    logic [1:0] sb_strikes = 2'd1;   // S: 1 黃 1 白
-    logic [1:0] sb_outs    = 2'd1;   // O: 1 紅 1 白
-    logic [2:0] sb_bases   = 3'b011; // {3B, 2B, 1B}，一二壘紅、三壘白
+    // 6. 記分板狀態：初始 0:0、2 出局、滿壘、0 好 0 壞，並依落點自動計算好壞球
+    logic [3:0] away_score;
+    logic [3:0] home_score;
+    logic [1:0] sb_balls;
+    logic [1:0] sb_strikes;
+    logic [1:0] sb_outs;
+    logic [2:0] sb_bases;
+    logic       pitch_in_zone;
+
+    // 投手端好球帶框為 X:338~396 (367±29), Y:220~280 (250±30)
+    // 偏移量 = (aim - 16) * 4，故 9 <= aim <= 23 落在好球帶內
+    assign pitch_in_zone = (aim_x >= 5'd9) && (aim_x <= 5'd23) &&
+                           (aim_y >= 5'd9) && (aim_y <= 5'd23);
+
+    always_ff @(posedge clk_25m) begin
+        if (rst) begin
+            away_score <= 4'd0;
+            home_score <= 4'd0;
+            sb_balls   <= 2'd0;
+            sb_strikes <= 2'd0;
+            sb_outs    <= 2'd2;   // 2 人出局
+            sb_bases   <= 3'b111; // 滿壘
+        end else if (pitch_done) begin
+            if (pitch_in_zone) begin
+                if (sb_strikes == 2'd2) begin
+                    sb_strikes <= 2'd0;
+                    sb_balls   <= 2'd0;
+                    sb_outs    <= 2'd2;
+                    sb_bases   <= 3'b111;
+                end else begin
+                    sb_strikes <= sb_strikes + 2'd1;
+                end
+            end else begin
+                if (sb_balls == 2'd3) begin
+                    sb_balls   <= 2'd0;
+                    sb_strikes <= 2'd0;
+                    sb_bases   <= 3'b111;
+                    if (away_score < 4'd9)
+                        away_score <= away_score + 4'd1;
+                end else begin
+                    sb_balls <= sb_balls + 2'd1;
+                end
+            end
+        end
+    end
 
     renderer u_render (
         .clk_25m      (clk_25m),
@@ -216,8 +253,7 @@ module top_pitch_vga (
         SEND_AIM_Y = 2'd3
     } send_state_t;
 
-// Handshake 傳送狀態機（含 tx_busy_seen 保護與即時 LED 監控）
-   // Handshake 傳送狀態機（修正 tx_start 競態與死鎖）
+    // Handshake 傳送狀態機（修正 tx_start 競態與死鎖）
     send_state_t send_state;
     logic        tx_start;
     logic [4:0]  tx_data;
@@ -256,14 +292,12 @@ module top_pitch_vga (
                 SEND_TYPE: begin
                     if (!tx_busy_seen) begin
                         if (!tx_busy) begin
-                            // 維持 tx_start = 1 直到 handshake 真的進入 busy 狀態
                             tx_data  <= {3'd0, latched_type};
                             tx_start <= 1'b1;
                         end else begin
                             tx_busy_seen <= 1'b1;
                         end
                     end else if (!tx_busy) begin
-                        // 已經看過 busy=1，現在回到 busy=0 代表這一筆交握完成
                         tx_busy_seen   <= 1'b0;
                         tx_done_led[0] <= 1'b1;
                         send_state     <= SEND_AIM_X;
@@ -303,8 +337,6 @@ module top_pitch_vga (
         end
     end
 
-    // 即時監控：
-    // [15:12] 球種 | [11] 傳送中 | [10] tx_busy | [9] pmod_ack_in | [8] pmod_valid | [7:5] 完成燈 | [4:0] 投手狀態
     logic       is_locked;
     logic [1:0] disp_type;
     logic [4:0] disp_x, disp_y;
@@ -314,12 +346,6 @@ module top_pitch_vga (
     assign disp_x    = is_locked ? latched_x    : aim_x;
     assign disp_y    = is_locked ? latched_y    : aim_y;
 
-    // LED 配置：
-    // [15:14] pitch_type  (2-bit：00直球 / 01滑球 / 10指叉 / 11伸卡)
-    // [13:9]  aim_x       (5-bit：0~31，中心 16 = 10000)
-    // [8:4]   aim_y       (5-bit：0~31，中心 16 = 10000)
-    // [3]     傳送中      (send_state != SEND_IDLE)
-    // [2:0]   tx_done_led (3次傳送完成燈：001 -> 011 -> 111)
     assign LED = {
         disp_type,                 // LED[15:14]
         disp_x,                    // LED[13:9]
@@ -358,9 +384,9 @@ module pitcher_test (
     input  logic        up,
     input  logic        down,
     input  logic        left,
-    input  logic        right,    
-    input  logic        btn_confirm, // btnR：確定球路、確定投球位置
-    input  logic        btn_cancel,  // btnL：取消重選
+    input  logic        right,
+    input  logic        btn_confirm,
+    input  logic        btn_cancel,
 
     input  logic        pitch_done,
 
@@ -425,7 +451,7 @@ module pitcher_test (
                         aim_y <= 5'd16;
                         state <= STATE_AIM;
                     end else if (btn_cancel) begin
-                        state      <= STATE_TYPE;
+                        state <= STATE_TYPE;
                     end
                 end
 
@@ -487,14 +513,11 @@ module trajectory_test (
     output logic               pitch_active,
     output logic               pitch_done,
 
-    // 軌跡紅點陣列（最多 16 個點）
     output logic signed [10:0] trail_x [0:15],
     output logic signed [10:0] trail_y [0:15],
     output logic [15:0]        trail_valid
 );
     parameter integer PITCH_FRAMES = 64;
-
-    // 調整出手點：往中間移動、位置拉高，減少變化球往上飄的視覺錯覺
     parameter signed [10:0] PITCH_START_X = 11'sd230;
     parameter signed [10:0] PITCH_START_Y = 11'sd145;
 
@@ -515,7 +538,6 @@ module trajectory_test (
     logic signed [18:0] dx, dy;
 
     always_comb begin
-        // <<< 2 (乘以 4)，可投到好球帶外約 2~3 顆球的壞球範圍
         target_x = ZONE_CX + (($signed({1'b0, aim_x}) - 11'sd16) <<< 2);
         target_y = ZONE_CY + (($signed({1'b0, aim_y}) - 11'sd16) <<< 2);
 
@@ -617,13 +639,12 @@ module renderer (
     input  logic signed [10:0] trail_y [0:15],
     input  logic [15:0]        trail_valid,
 
-    // 計分板資訊欄輸入
-    input  logic [3:0]         away_score, // 客隊分數 (0~9)
-    input  logic [3:0]         home_score, // 主隊分數 (0~9)
-    input  logic [1:0]         balls,      // 壞球 (0~3)
-    input  logic [1:0]         strikes,    // 好球 (0~2)
-    input  logic [1:0]         outs,       // 出局 (0~2)
-    input  logic [2:0]         bases,      // 壘包狀態 {3B, 2B, 1B}
+    input  logic [3:0]         away_score,
+    input  logic [3:0]         home_score,
+    input  logic [1:0]         balls,
+    input  logic [1:0]         strikes,
+    input  logic [1:0]         outs,
+    input  logic [2:0]         bases,
 
     output logic [3:0]         vgaRed,
     output logic [3:0]         vgaGreen,
@@ -641,11 +662,9 @@ module renderer (
     localparam logic [1:0] PITCH_SPLIT  = 2'd2;
     localparam logic [1:0] PITCH_SINKER = 2'd3;
 
-    // 縮小後的十字箭頭中心座標（畫面正上方）
     localparam logic [9:0] CROSS_CX = 10'd320;
     localparam logic [9:0] CROSS_CY = 10'd62;
 
-    // 閃爍計數器（每 16 幀約 0.26 秒切換一次）
     logic [4:0] blink_cnt;
     logic       blink_on;
     always_ff @(posedge clk_25m) begin
@@ -656,7 +675,6 @@ module renderer (
     end
     assign blink_on = blink_cnt[3];
 
-    // 1. BRAM 背景讀取
     logic [18:0] background_addr;
     logic [3:0]  background_index;
     logic [11:0] bg_rgb;
@@ -693,7 +711,6 @@ module renderer (
         endcase
     end
 
-    // --- 5x7 點陣字型查表函式（含數字 0~9 與所需英文字母） ---
     function automatic logic [4:0] font_row(input logic [7:0] ch, input logic [2:0] row);
         case (ch)
             "0": case (row)
@@ -816,12 +833,10 @@ module renderer (
         endcase
     endfunction
 
-    // 2. 前景物件判斷
     logic signed [10:0] px_s, py_s;
     assign px_s = $signed({1'b0, px});
     assign py_s = $signed({1'b0, py});
 
-    // 球體與準心座標換算
     logic signed [10:0] aim_px, aim_py;
     assign aim_px = ZONE_CX + (($signed({1'b0, aim_x}) - 11'sd16) <<< 2);
     assign aim_py = ZONE_CY + (($signed({1'b0, aim_y}) - 11'sd16) <<< 2);
@@ -835,7 +850,6 @@ module renderer (
     assign r_sq    = ball_r * ball_r;
     assign in_ball = pitch_active && (dist_sq <= r_sq);
 
-    // 紅點軌跡判斷（3x3 絕對值判斷，避免乘法溢位造成第二條紅線）
     logic in_trail_dot;
     always_comb begin
         logic signed [11:0] tdx, tdy;
@@ -855,7 +869,6 @@ module renderer (
         end
     end
 
-    // 白線空心圓圈準心（縮小為半徑 3~4 px）
     logic signed [11:0] adx, ady;
     logic [23:0]        adist_sq;
     logic               in_aim_circle;
@@ -865,14 +878,12 @@ module renderer (
     assign in_aim_circle = (pitch_state == STATE_AIM) &&
                            (adist_sq >= 24'd9) && (adist_sq <= 24'd16);
 
-    // 好球帶框
     logic in_zone;
     assign in_zone = (
         (((px >= 10'd338 && px <= 10'd339) || (px >= 10'd395 && px <= 10'd396)) && (py >= 10'd220 && py <= 10'd280)) ||
         (((py >= 10'd220 && py <= 10'd221) || (py >= 10'd279 && py <= 10'd280)) && (px >= 10'd338 && px <= 10'd396))
     );
 
-    // --- 3. 縮小版十字箭頭與 1 倍球種文字（中心在 320, 62） ---
     logic in_ui_cross, in_ui_text;
     logic show_ui, show_up, show_down, show_left, show_right;
 
@@ -894,7 +905,6 @@ module renderer (
         cdx = px_s - $signed({1'b0, CROSS_CX});
         cdy = py_s - $signed({1'b0, CROSS_CY});
 
-        // 縮小版十字線（主幹 ±16px，箭頭長 6px）
         arr_center = (cdx == 11'sd0) && (cdy == 11'sd0);
         arr_up     = ((cdx == 11'sd0) && (cdy >= -11'sd16 && cdy < 11'sd0)) ||
                      ((cdy >= -11'sd22 && cdy <= -11'sd16) && (cdx >= -(cdy + 11'sd22)) && (cdx <= (cdy + 11'sd22)));
@@ -912,8 +922,6 @@ module renderer (
         txt_up = 1'b0; txt_down = 1'b0; txt_left = 1'b0; txt_right = 1'b0;
         ch = 8'h20;
 
-        // 1 倍字型：每字寬 6px（5px 圖形 + 1px 間距），高 7px
-        // 上方：4SEAM
         if (px >= 10'd305 && px < 10'd335 && py >= 10'd30 && py < 10'd37) begin
             tx = px - 10'd305; ty = py - 10'd30;
             char_idx = tx / 10'd6; col_idx = tx % 10'd6; row_idx = ty[2:0];
@@ -925,7 +933,6 @@ module renderer (
                 txt_up = bits[4 - col_idx];
             end
         end
-        // 下方：SPLIT
         else if (px >= 10'd305 && px < 10'd335 && py >= 10'd88 && py < 10'd95) begin
             tx = px - 10'd305; ty = py - 10'd88;
             char_idx = tx / 10'd6; col_idx = tx % 10'd6; row_idx = ty[2:0];
@@ -937,7 +944,6 @@ module renderer (
                 txt_down = bits[4 - col_idx];
             end
         end
-        // 左邊：CURVE
         else if (px >= 10'd263 && px < 10'd293 && py >= 10'd59 && py < 10'd66) begin
             tx = px - 10'd263; ty = py - 10'd59;
             char_idx = tx / 10'd6; col_idx = tx % 10'd6; row_idx = ty[2:0];
@@ -949,7 +955,6 @@ module renderer (
                 txt_left = bits[4 - col_idx];
             end
         end
-        // 右邊：SINKER
         else if (px >= 10'd348 && px < 10'd384 && py >= 10'd59 && py < 10'd66) begin
             tx = px - 10'd348; ty = py - 10'd59;
             char_idx = tx / 10'd6; col_idx = tx % 10'd6; row_idx = ty[2:0];
@@ -966,7 +971,6 @@ module renderer (
                      (show_left && txt_left) || (show_right && txt_right);
     end
 
-    // --- 4. 右下角轉播風格計分板 (X: 460~628, Y: 400~470) ---
     logic        in_sb;
     logic [11:0] sb_rgb;
 
@@ -985,8 +989,8 @@ module renderer (
 
         if (px >= 10'd460 && px < 10'd628 && py >= 10'd400 && py < 10'd470) begin
             in_sb = 1'b1;
-            sx = px - 10'd460; // 0 ~ 167
-            sy = py - 10'd400; // 0 ~ 69
+            sx = px - 10'd460;
+            sy = py - 10'd400;
 
             sb_rgb = 12'h123;
 
@@ -996,7 +1000,6 @@ module renderer (
             else if (sy == 10'd23 || sy == 10'd46) begin
                 sb_rgb = 12'h567;
             end
-            // 客隊列 (AWAY + 白底黑字分數框)
             else if (sy < 10'd23 && sx < 10'd116) begin
                 if (sx < 10'd6) begin
                     sb_rgb = 12'h02B;
@@ -1026,7 +1029,6 @@ module renderer (
                     end
                 end
             end
-            // 主隊列 (HOME + 白底黑字分數框)
             else if (sy > 10'd23 && sy < 10'd46 && sx < 10'd116) begin
                 if (sx < 10'd6) begin
                     sb_rgb = 12'h06A;
@@ -1056,7 +1058,6 @@ module renderer (
                     end
                 end
             end
-            // 右上區域：三個菱形壘包（2B 在上，3B 在左，1B 在右，紅色有人、白色無人）
             else if (sy < 10'd46 && sx >= 10'd116) begin
                 sb_rgb = 12'h112;
                 bdx = $signed({1'b0, sx}) - 11'sd142;
@@ -1075,30 +1076,24 @@ module renderer (
                     sb_rgb = bases[0] ? 12'hF11 : 12'hFFF;
                 end
             end
-            // 底部 B / S / O 燈號列 (sy: 47 ~ 68)
             else if (sy > 10'd46) begin
                 sb_rgb = 12'h112;
 
-                // 字母 B (X: 12~16, Y: 54~60)
                 if (sx >= 10'd12 && sx < 10'd17 && sy >= 10'd54 && sy < 10'd61) begin
                     bits = font_row("B", sy - 10'd54);
                     if (bits[4 - (sx - 10'd12)]) sb_rgb = 12'hFFF;
                 end
-                // 字母 S (X: 70~74, Y: 54~60)
                 else if (sx >= 10'd70 && sx < 10'd75 && sy >= 10'd54 && sy < 10'd61) begin
                     bits = font_row("S", sy - 10'd54);
                     if (bits[4 - (sx - 10'd70)]) sb_rgb = 12'hFFF;
                 end
-                // 字母 O (X: 116~120, Y: 54~60)
                 else if (sx >= 10'd116 && sx < 10'd121 && sy >= 10'd54 && sy < 10'd61) begin
                     bits = font_row("O", sy - 10'd54);
                     if (bits[4 - (sx - 10'd116)]) sb_rgb = 12'hFFF;
                 end
 
-                // 圓形燈號（先檢查 |ldx|<=4 與 |ldy|<=4，再用 32-bit 距離平方避免溢位）
                 ldy = $signed({1'b0, sy}) - 11'sd57;
                 if (ldy >= -11'sd4 && ldy <= 11'sd4) begin
-                    // B：3 個圓形（中心 X = 28, 40, 52，綠色亮 / 白色暗）
                     ldx = $signed({1'b0, sx}) - 11'sd28;
                     if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
                         sb_rgb = (balls >= 2'd1) ? 12'h0E0 : 12'hFFF;
@@ -1111,7 +1106,6 @@ module renderer (
                     if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
                         sb_rgb = (balls >= 2'd3) ? 12'h0E0 : 12'hFFF;
 
-                    // S：2 個圓形（中心 X = 86, 98，黃色亮 / 白色暗）
                     ldx = $signed({1'b0, sx}) - 11'sd86;
                     if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
                         sb_rgb = (strikes >= 2'd1) ? 12'hFE0 : 12'hFFF;
@@ -1120,7 +1114,6 @@ module renderer (
                     if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
                         sb_rgb = (strikes >= 2'd2) ? 12'hFE0 : 12'hFFF;
 
-                    // O：2 個圓形（中心 X = 132, 144，紅色亮 / 白色暗）
                     ldx = $signed({1'b0, sx}) - 11'sd132;
                     if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
                         sb_rgb = (outs >= 2'd1) ? 12'hF11 : 12'hFFF;
@@ -1133,7 +1126,6 @@ module renderer (
         end
     end
 
-    // 5. 延遲 1 拍與 BRAM 輸出對齊
     logic        video_on_d, in_ball_d, in_trail_d, in_aim_d, in_zone_d;
     logic        in_ui_cross_d, in_ui_text_d, in_sb_d;
     logic [11:0] sb_rgb_d;
@@ -1150,25 +1142,23 @@ module renderer (
         sb_rgb_d      <= sb_rgb;
     end
 
-    // 6. 圖層疊加輸出
     always_comb begin
         if (!video_on_d) begin
             {vgaRed, vgaGreen, vgaBlue} = 12'h000;
         end else if (in_sb_d) begin
-            {vgaRed, vgaGreen, vgaBlue} = sb_rgb_d; // 右下角轉播風格計分板
+            {vgaRed, vgaGreen, vgaBlue} = sb_rgb_d;
         end else if (in_ball_d) begin
-            {vgaRed, vgaGreen, vgaBlue} = 12'hFFF;  // 白色棒球
+            {vgaRed, vgaGreen, vgaBlue} = 12'hFFF;
         end else if (in_trail_d) begin
-            {vgaRed, vgaGreen, vgaBlue} = 12'hF00;  // 紅色軌跡點
+            {vgaRed, vgaGreen, vgaBlue} = 12'hF00;
         end else if (in_ui_text_d || in_ui_cross_d) begin
-            {vgaRed, vgaGreen, vgaBlue} = 12'hFF0;  // 黃色十字箭頭與球種文字
+            {vgaRed, vgaGreen, vgaBlue} = 12'hFF0;
         end else if (in_aim_d) begin
-            {vgaRed, vgaGreen, vgaBlue} = 12'hFFF;  // 白色空心圓圈準心
+            {vgaRed, vgaGreen, vgaBlue} = 12'hFFF;
         end else if (in_zone_d) begin
-            {vgaRed, vgaGreen, vgaBlue} = 12'hFFF;  // 白色好球帶框
+            {vgaRed, vgaGreen, vgaBlue} = 12'hFFF;
         end else begin
-            {vgaRed, vgaGreen, vgaBlue} = bg_rgb;   // BRAM 背景圖
+            {vgaRed, vgaGreen, vgaBlue} = bg_rgb;
         end
     end
 endmodule
-
