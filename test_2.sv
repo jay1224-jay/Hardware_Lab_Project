@@ -113,9 +113,10 @@ module batter #(
     logic       swung_this_pitch;
     logic       is_strike_zone;
 
+    // 好球帶判斷統一與投手端一致 (9 <= aim <= 23)
     always_comb begin
-        is_strike_zone = (source_aim_x >= 5'd3) && (source_aim_x <= 5'd29) &&
-                         (source_aim_y >= 5'd3) && (source_aim_y <= 5'd29);
+        is_strike_zone = (source_aim_x >= 5'd9) && (source_aim_x <= 5'd23) &&
+                         (source_aim_y >= 5'd9) && (source_aim_y <= 5'd23);
     end
 
     localparam integer BTN_DEBOUNCE_PCLK_CYCLES = 250000;
@@ -537,10 +538,11 @@ module batter #(
         end
     end
 
+    // 擴大搖桿移動範圍：110 + 3顆球直徑(28px)*2 = 278（好球帶白框仍維持 110）
     joystick #(
         .ZONE_CENTER_X(314),
         .ZONE_CENTER_Y(255),
-        .ZONE_SIZE(110),
+        .ZONE_SIZE(278),
         .MOTION_THRESHOLD(18'sd8192)
     ) joystick_inst (
         .clk(clk),
@@ -749,8 +751,10 @@ module trajectory_batter #(
     logic signed [18:0] progress_wide;
 
     always_comb begin
-        pitch_target_x = $signed(ZONE_CENTER_X) - (($signed({1'b0, cur_aim_x}) - 11'sd16) <<< 2);
-        pitch_target_y = $signed(ZONE_CENTER_Y) + (($signed({1'b0, cur_aim_y}) - 11'sd16) <<< 2);
+        // 打者白框半寬 55px ≈ 投手端 29px 的 2 倍，故偏移量從 <<< 2 放大為 <<< 3 (乘以 8)
+        // X 軸保留負號鏡像，與投手端對向視角一致
+        pitch_target_x = $signed(ZONE_CENTER_X) - (($signed({1'b0, cur_aim_x}) - 11'sd16) <<< 3);
+        pitch_target_y = $signed(ZONE_CENTER_Y) + (($signed({1'b0, cur_aim_y}) - 11'sd16) <<< 3);
 
         split_drop = $signed({1'b0, pitch_progress}) *
                      $signed({1'b0, pitch_progress}) *
@@ -764,16 +768,17 @@ module trajectory_batter #(
                 pitch_break_y = 11'sd0;
             end
             PITCH_CURVE: begin
-                pitch_break_x = -(split_drop >>> 10);
-                pitch_break_y = -(split_drop >>> 11);
+                // 變化量等比放大 (>>>10 -> >>>9, >>>11 -> >>>10)
+                pitch_break_x = -(split_drop >>> 9);
+                pitch_break_y = -(split_drop >>> 10);
             end
             PITCH_SPLIT: begin
                 pitch_break_x = 11'sd0;
-                pitch_break_y = -(split_drop >>> 10);
+                pitch_break_y = -(split_drop >>> 9);
             end
             PITCH_SINKER: begin
-                pitch_break_x =  (split_drop >>> 10);
-                pitch_break_y = -(split_drop >>> 11);
+                pitch_break_x =  (split_drop >>> 9);
+                pitch_break_y = -(split_drop >>> 10);
             end
             default: begin
                 pitch_break_x = 11'sd0;
@@ -1125,8 +1130,9 @@ module vga_render #(
              (canvas_y < ZONE_CENTER_Y - ZONE_SIZE / 2 + ZONE_BORDER) ||
              (canvas_y >= ZONE_CENTER_Y + ZONE_SIZE / 2 - ZONE_BORDER));
 
-        aim_marker_x = ZONE_CENTER_X - (($signed({1'b0, aim_x}) - 11'sd16) <<< 2);
-        aim_marker_y = ZONE_CENTER_Y + (($signed({1'b0, aim_y}) - 11'sd16) <<< 2);
+        // 同步 debug_mode 黃色十字準心比例 (<<< 3)
+        aim_marker_x = ZONE_CENTER_X - (($signed({1'b0, aim_x}) - 11'sd16) <<< 3);
+        aim_marker_y = ZONE_CENTER_Y + (($signed({1'b0, aim_y}) - 11'sd16) <<< 3);
         in_debug_aim_marker = debug_mode && !scene2 && valid &&
                               (canvas_x >= aim_marker_x - 10'd4) &&
                               (canvas_x <= aim_marker_x + 10'd4) &&
