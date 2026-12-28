@@ -57,6 +57,8 @@ module batter #(
     logic [1:0]  rx_field;
     logic        packet_active;
     logic        live_pitch_start;
+    logic [5:0]  live_rethrow_cnt;
+    logic        live_rethrow_active;
     logic signed [10:0] live_ball_x;
     logic signed [10:0] live_ball_y;
     logic test_frame_end;
@@ -95,7 +97,7 @@ module batter #(
     logic [2:0] sb_bases   = 3'b011; // {3B, 2B, 1B}，一二壘紅、三壘白
 
     localparam integer BTN_DEBOUNCE_PCLK_CYCLES = 250000;
-    localparam integer TEST_INTERMISSION_FRAMES = 180;
+    localparam integer TEST_INTERMISSION_FRAMES = 60; // 60 幀 ≈ 1 秒
     localparam integer TEST_TIME_STEP_MS = 17;
 
     assign test_frame_end = valid && (h_cnt == 10'd639) &&
@@ -132,18 +134,20 @@ module batter #(
 
     always_ff @(posedge pclk) begin
         if (rst) begin
-            packet_toggle_meta <= 1'b0;
-            packet_toggle_sync <= 1'b0;
-            packet_toggle_seen <= 1'b0;
-            received_aim_x <= 5'd16;
-            received_aim_y <= 5'd16;
-            received_pitch_type <= 2'd0;
+            packet_toggle_meta     <= 1'b0;
+            packet_toggle_sync     <= 1'b0;
+            packet_toggle_seen     <= 1'b0;
+            received_aim_x         <= 5'd16;
+            received_aim_y         <= 5'd16;
+            received_pitch_type    <= 2'd0;
             received_pitch_time_ms <= 11'd0;
-            rx_field <= 2'd0;
-            packet_active <= 1'b0;
-            live_pitch_start <= 1'b0;
+            rx_field               <= 2'd0;
+            packet_active          <= 1'b0;
+            live_pitch_start       <= 1'b0;
+            live_rethrow_cnt       <= 6'd0;
+            live_rethrow_active    <= 1'b0;
         end else begin
-            live_pitch_start <= 1'b0;
+            live_pitch_start   <= 1'b0;
             packet_toggle_meta <= link_packet_toggle;
             packet_toggle_sync <= packet_toggle_meta;
 
@@ -152,24 +156,44 @@ module batter #(
                 case (rx_field)
                     2'd0: begin
                         received_pitch_type <= link_packet_clk[1:0];
-                        rx_field <= 2'd1;
+                        rx_field            <= 2'd1;
                     end
                     2'd1: begin
                         received_aim_x <= link_packet_clk[4:0];
-                        rx_field <= 2'd2;
+                        rx_field       <= 2'd2;
                     end
                     default: begin
-                        received_aim_y <= link_packet_clk[4:0];
+                        received_aim_y         <= link_packet_clk[4:0];
                         received_pitch_time_ms <= 11'd0;
-                        packet_active <= 1'b1;
-                        live_pitch_start <= 1'b1;
-                        rx_field <= 2'd0;
+                        packet_active          <= 1'b1;
+                        live_pitch_start       <= 1'b1;
+                        live_rethrow_active    <= 1'b0;
+                        live_rethrow_cnt       <= 6'd0;
+                        rx_field               <= 2'd0;
                     end
                 endcase
             end
 
-            if (renderer_hit || renderer_miss)
-                packet_active <= 1'b0;
+            // 沒打到：停 1 秒 (60 幀) 後自動重新投球
+            if (renderer_miss) begin
+                packet_active       <= 1'b0;
+                live_rethrow_active <= 1'b1;
+                live_rethrow_cnt    <= 6'd0;
+            end else if (renderer_hit) begin
+                packet_active       <= 1'b0;
+                live_rethrow_active <= 1'b0;
+                live_rethrow_cnt    <= 6'd0;
+            end else if (live_rethrow_active && test_frame_end) begin
+                if (live_rethrow_cnt == TEST_INTERMISSION_FRAMES - 1) begin
+                    live_rethrow_active    <= 1'b0;
+                    live_rethrow_cnt       <= 6'd0;
+                    received_pitch_time_ms <= 11'd0;
+                    packet_active          <= 1'b1;
+                    live_pitch_start       <= 1'b1;
+                end else begin
+                    live_rethrow_cnt <= live_rethrow_cnt + 6'd1;
+                end
+            end
 
             if (test_frame_end && packet_active && !renderer_hit &&
                 !renderer_miss) begin
@@ -438,7 +462,7 @@ module batter #(
         .ZONE_CENTER_X(314),
         .ZONE_CENTER_Y(255),
         .ZONE_SIZE(110),
-        .MOTION_THRESHOLD(18'sd32768)
+        .MOTION_THRESHOLD(18'sd8192) // 調低門檻，移動更平滑靈敏
     ) joystick_inst (
         .clk(clk),
         .reset(rst),
@@ -648,12 +672,12 @@ module trajectory_batter #(
     logic signed [18:0] progress_wide;
 
     // ------------------------------------------------------------------------
-    // 1. 組合邏輯：X 軸鏡像（投手與打者正對面視角）+ 偏移量 * 5 涵蓋壞球範圍
+    // 1. 組合邏輯：X 軸鏡像 + <<< 2（與 pitcher 的 1:1 比例對應）
     // ------------------------------------------------------------------------
     always_comb begin
-        // 好球帶目標點：X 軸取負號鏡像，* 5（aim 0~31 對應 ±80 px，超過白框半寬 55 px）
-        pitch_target_x = $signed(ZONE_CENTER_X) - (($signed({1'b0, cur_aim_x}) - 11'sd16) * 11'sd5);
-        pitch_target_y = $signed(ZONE_CENTER_Y) + (($signed({1'b0, cur_aim_y}) - 11'sd16) * 11'sd5);
+        // 好球帶目標點：X 軸取負號鏡像，<<< 2（aim 0~31 對應 ±64 px，與 pitcher 完全一致）
+        pitch_target_x = $signed(ZONE_CENTER_X) - (($signed({1'b0, cur_aim_x}) - 11'sd16) <<< 2);
+        pitch_target_y = $signed(ZONE_CENTER_Y) + (($signed({1'b0, cur_aim_y}) - 11'sd16) <<< 2);
 
         // 晚期急墜因子：t^2 * (64 - t)，對齊 pitcher
         split_drop = $signed({1'b0, pitch_progress}) *
@@ -1043,9 +1067,9 @@ module vga_render #(
              (canvas_y < ZONE_CENTER_Y - ZONE_SIZE / 2 + ZONE_BORDER) ||
              (canvas_y >= ZONE_CENTER_Y + ZONE_SIZE / 2 - ZONE_BORDER));
 
-        // 準心座標對齊 trajectory_batter（X 軸鏡像 + * 5 涵蓋好壞球範圍）
-        aim_marker_x = ZONE_CENTER_X - (($signed({1'b0, aim_x}) - 11'sd16) * 11'sd5);
-        aim_marker_y = ZONE_CENTER_Y + (($signed({1'b0, aim_y}) - 11'sd16) * 11'sd5);
+        // 準心座標對齊 trajectory_batter（X 軸鏡像 + <<< 2，與 pitcher 1:1 對應）
+        aim_marker_x = ZONE_CENTER_X - (($signed({1'b0, aim_x}) - 11'sd16) <<< 2);
+        aim_marker_y = ZONE_CENTER_Y + (($signed({1'b0, aim_y}) - 11'sd16) <<< 2);
         in_debug_aim_marker = debug_mode && !scene2 && valid &&
                               (canvas_x >= aim_marker_x - 10'd4) &&
                               (canvas_x <= aim_marker_x + 10'd4) &&
