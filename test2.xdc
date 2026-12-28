@@ -63,23 +63,23 @@ set_property PACKAGE_PIN W19 [get_ports btnL]
 set_property PACKAGE_PIN T17 [get_ports btnR]
 set_property IOSTANDARD LVCMOS33 [get_ports {rst btnL btnR}]
 
-## Pmod Header JA (接收投手端封包)
-set_property PACKAGE_PIN J1 [get_ports pmod_valid_in]
-set_property PACKAGE_PIN L2 [get_ports pmod_ack_out]
-set_property PACKAGE_PIN J2 [get_ports {pmod_rx_data[0]}]
-set_property PACKAGE_PIN G2 [get_ports {pmod_rx_data[1]}]
-set_property PACKAGE_PIN H1 [get_ports {pmod_rx_data[2]}]
-set_property PACKAGE_PIN K2 [get_ports {pmod_rx_data[3]}]
-set_property PACKAGE_PIN H2 [get_ports {pmod_rx_data[4]}]
-set_property PACKAGE_PIN G3 [get_ports {pmod_rx_data[5]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {pmod_valid_in pmod_ack_out pmod_rx_data[*]}]
-
-## Pmod Header JB (Joystick SPI)
-set_property PACKAGE_PIN A14 [get_ports JSTK_CS]
-set_property PACKAGE_PIN A16 [get_ports JSTK_MOSI]
-set_property PACKAGE_PIN B15 [get_ports JSTK_MISO]
-set_property PACKAGE_PIN B16 [get_ports JSTK_SCLK]
+## Pmod Header JA (Joystick SPI)
+set_property PACKAGE_PIN J1 [get_ports JSTK_CS]
+set_property PACKAGE_PIN L2 [get_ports JSTK_MOSI]
+set_property PACKAGE_PIN J2 [get_ports JSTK_MISO]
+set_property PACKAGE_PIN G2 [get_ports JSTK_SCLK]
 set_property IOSTANDARD LVCMOS33 [get_ports {JSTK_CS JSTK_MOSI JSTK_MISO JSTK_SCLK}]
+
+## Pmod Header JB (接收投手端封包)
+set_property PACKAGE_PIN A14 [get_ports pmod_valid_in]
+set_property PACKAGE_PIN A16 [get_ports pmod_ack_out]
+set_property PACKAGE_PIN B15 [get_ports {pmod_rx_data[0]}]
+set_property PACKAGE_PIN B16 [get_ports {pmod_rx_data[1]}]
+set_property PACKAGE_PIN A15 [get_ports {pmod_rx_data[2]}]
+set_property PACKAGE_PIN A17 [get_ports {pmod_rx_data[3]}]
+set_property PACKAGE_PIN C15 [get_ports {pmod_rx_data[4]}]
+set_property PACKAGE_PIN C16 [get_ports {pmod_rx_data[5]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {pmod_valid_in pmod_ack_out pmod_rx_data[*]}]
 
 ## Pmod Header JC (回傳打擊結果給投手端)
 set_property PACKAGE_PIN K17 [get_ports pmod_fb_valid]
