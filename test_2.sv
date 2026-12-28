@@ -69,8 +69,14 @@ module batter #(
     logic [1:0]  sb_balls, sb_strikes, sb_outs;
     logic [2:0]  sb_bases;
     logic        swung_this_pitch, is_strike_zone;
-    logic        game_over;
+    logic        game_over, game_over_pending;
+    logic [6:0]  game_over_cnt;
     logic [1:0]  game_result; // 0:進行中, 1:打者WIN, 2:打者LOSE, 3:TIE
+
+    // 等待按左鍵提示訊號
+    logic        wait_btnL_prompt;
+    logic [4:0]  prompt_blink_cnt;
+    logic        prompt_blink_on;
 
     always_comb begin
         is_strike_zone = (source_aim_x >= 5'd9) && (source_aim_x <= 5'd23) &&
@@ -107,7 +113,7 @@ module batter #(
                 fb_result_pclk <= 6'd4; // 打者準備完成
                 fb_toggle_pclk <= ~fb_toggle_pclk;
             end
-        end else if (!game_over) begin
+        end else if (!game_over && !game_over_pending) begin
             if (btnL_deb_one && !packet_active) begin
                 fb_result_pclk <= 6'd3; // 打者按 btnL -> 通知投手回到選球畫面
                 fb_toggle_pclk <= ~fb_toggle_pclk;
@@ -147,12 +153,27 @@ module batter #(
             received_aim_x <= 5'd16; received_aim_y <= 5'd16; received_pitch_type <= 2'd0;
             received_pitch_time_ms <= 11'd0; rx_field <= 2'd0; packet_active <= 1'b0; live_pitch_start <= 1'b0;
             away_score <= 4'd2; home_score <= 4'd3; sb_balls <= 2'd0; sb_strikes <= 2'd0; sb_outs <= 2'd0; sb_bases <= 3'b000;
-            swung_this_pitch <= 1'b0; game_over <= 1'b0; game_result <= 2'd0;
+            swung_this_pitch <= 1'b0; game_over <= 1'b0; game_over_pending <= 1'b0; game_over_cnt <= 7'd0; game_result <= 2'd0;
             in_title_screen <= 1'b1; batter_ready <= 1'b0; pitcher_ready <= 1'b0;
+            wait_btnL_prompt <= 1'b0; prompt_blink_cnt <= 5'd0; prompt_blink_on <= 1'b0;
         end else begin
             live_pitch_start   <= 1'b0;
             packet_toggle_meta <= link_packet_toggle;
             packet_toggle_sync <= packet_toggle_meta;
+
+            if (test_frame_end)
+                prompt_blink_cnt <= prompt_blink_cnt + 5'd1;
+            prompt_blink_on <= prompt_blink_cnt[3];
+
+            // 延遲約 2 秒 (120 幀) 後才真正跳進全黑結束畫面
+            if (game_over_pending && !game_over && test_frame_end) begin
+                if (game_over_cnt == 7'd119) begin
+                    game_over_pending <= 1'b0;
+                    game_over         <= 1'b1;
+                end else begin
+                    game_over_cnt <= game_over_cnt + 7'd1;
+                end
+            end
 
             if (in_title_screen) begin
                 if (btn_deb_one) batter_ready <= 1'b1;
@@ -164,7 +185,10 @@ module batter #(
                     in_title_screen <= 1'b0;
                     rx_field        <= 2'd0;
                 end
-            end else if (!game_over) begin
+            end else if (!game_over && !game_over_pending) begin
+                if (btnL_deb_one)
+                    wait_btnL_prompt <= 1'b0;
+
                 if (btn_deb_one && !scene2_active && bat_hollow)
                     swung_this_pitch <= 1'b1;
 
@@ -178,6 +202,7 @@ module batter #(
                             received_pitch_time_ms <= 11'd0;
                             packet_active <= 1'b1;
                             live_pitch_start <= 1'b1;
+                            wait_btnL_prompt <= 1'b0;
                             swung_this_pitch <= 1'b0;
                             rx_field <= 2'd0;
                         end
@@ -187,6 +212,7 @@ module batter #(
                 if (renderer_miss) begin
                     packet_active <= 1'b0;
                     received_pitch_time_ms <= 11'd0;
+                    wait_btnL_prompt <= 1'b1;
                     next_away = away_score;
                     next_outs = sb_outs;
 
@@ -206,12 +232,16 @@ module batter #(
                         end else sb_balls <= sb_balls + 2'd1;
                     end
 
-                    if (next_away > home_score) begin game_over <= 1'b1; game_result <= 2'd1; end
-                    else if (next_outs == 2'd3) begin game_over <= 1'b1; game_result <= (next_away == home_score) ? 2'd3 : 2'd2; end
+                    if (next_away > home_score) begin
+                        game_over_pending <= 1'b1; game_over_cnt <= 7'd0; game_result <= 2'd1;
+                    end else if (next_outs == 2'd3) begin
+                        game_over_pending <= 1'b1; game_over_cnt <= 7'd0; game_result <= (next_away == home_score) ? 2'd3 : 2'd2;
+                    end
                     swung_this_pitch <= 1'b0;
                 end else if (renderer_hit) begin
                     packet_active <= 1'b0;
                     received_pitch_time_ms <= 11'd0;
+                    wait_btnL_prompt <= 1'b1;
                     sb_balls <= 2'd0; sb_strikes <= 2'd0;
                     next_away = away_score;
                     next_outs = sb_outs;
@@ -224,8 +254,11 @@ module batter #(
                         else begin next_outs = sb_outs + 2'd1; sb_outs <= next_outs; end
                     end
 
-                    if (next_away > home_score) begin game_over <= 1'b1; game_result <= 2'd1; end
-                    else if (next_outs == 2'd3) begin game_over <= 1'b1; game_result <= (next_away == home_score) ? 2'd3 : 2'd2; end
+                    if (next_away > home_score) begin
+                        game_over_pending <= 1'b1; game_over_cnt <= 7'd0; game_result <= 2'd1;
+                    end else if (next_outs == 2'd3) begin
+                        game_over_pending <= 1'b1; game_over_cnt <= 7'd0; game_result <= (next_away == home_score) ? 2'd3 : 2'd2;
+                    end
                     swung_this_pitch <= 1'b0;
                 end
 
@@ -319,10 +352,11 @@ module batter #(
         .ball_x(frame_ball_x), .ball_y(frame_ball_y), .pitch_time_ms(frame_pitch_time_ms),
         .image_x(frame_x), .image_y(frame_y), .aim_x(frame_aim_x), .aim_y(frame_aim_y),
         .scene2(frame_scene2), .debug_mode(frame_debug_mode),
-        .swing_pulse(btn_deb_one && !scene2_active && bat_hollow && !game_over && !in_title_screen),
+        .swing_pulse(btn_deb_one && !scene2_active && bat_hollow && !game_over && !game_over_pending && !in_title_screen),
         .bat_hollow(frame_bat_hollow),
         .away_score(away_score), .home_score(home_score), .balls(sb_balls), .strikes(sb_strikes), .outs(sb_outs), .bases(sb_bases),
         .in_title_screen(in_title_screen), .game_over(game_over), .game_result(game_result),
+        .show_btnL_prompt(wait_btnL_prompt && prompt_blink_on && !game_over && !game_over_pending && !in_title_screen),
         .hit_pulse(renderer_hit), .miss_pulse(renderer_miss), .hit_dir_out(renderer_hit_dir), .hit_type_out(renderer_hit_type),
         .vga_r(vgaRed), .vga_g(vgaGreen), .vga_b(vgaBlue)
     );
@@ -449,6 +483,7 @@ module vga_render #(
     input logic [3:0] away_score, input logic [3:0] home_score,
     input logic [1:0] balls, input logic [1:0] strikes, input logic [1:0] outs, input logic [2:0] bases,
     input logic in_title_screen, input logic game_over, input logic [1:0] game_result,
+    input logic show_btnL_prompt,
     output logic hit_pulse, output logic miss_pulse, output logic [2:0] hit_dir_out, output logic [1:0] hit_type_out,
     output logic [3:0] vga_r, output logic [3:0] vga_g, output logic [3:0] vga_b
 );
@@ -465,8 +500,8 @@ module vga_render #(
     logic [17:0] flight_x_product; logic signed [19:0] flight_y_product; logic [11:0] ball_shrink_product; logic [15:0] ball_curve_product;
     logic signed [10:0] flight_y_delta, flight_y_linear, flight_y_value;
     logic [2:0] hit_direction, flight_direction; logic [1:0] hit_type, flight_type;
-    logic in_canvas, in_ball, in_hit_image, zone_border, in_object, in_wall_zone, in_result_text, in_gameover_text, in_title_text, in_sb, is_hit_result, frame_end;
-    logic background_valid_q, hit_image_q, zone_border_q, in_ball_q, in_object_q, bat_hollow_q, in_wall_zone_q, in_result_text_q, in_gameover_text_q, in_title_text_q, in_title_screen_q, in_sb_q;
+    logic in_canvas, in_ball, in_hit_image, zone_border, in_object, in_wall_zone, in_result_text, in_btnL_prompt, in_gameover_text, in_title_text, in_sb, is_hit_result, frame_end;
+    logic background_valid_q, hit_image_q, zone_border_q, in_ball_q, in_object_q, bat_hollow_q, in_wall_zone_q, in_result_text_q, in_btnL_prompt_q, in_gameover_text_q, in_title_text_q, in_title_screen_q, in_sb_q;
 
     assign hit_dir_out = hit_direction; assign hit_type_out = hit_type;
     assign frame_end = valid && (h_cnt == CANVAS_W - 1) && (v_cnt == CANVAS_H - 1);
@@ -488,6 +523,7 @@ module vga_render #(
             "A":case(row)0:font_row=5'b01110;1:font_row=5'b10001;2:font_row=5'b10001;3:font_row=5'b11111;4:font_row=5'b10001;5:font_row=5'b10001;6:font_row=5'b10001;default:font_row=5'b00000;endcase
             "B":case(row)0:font_row=5'b11110;1:font_row=5'b10001;2:font_row=5'b10001;3:font_row=5'b11110;4:font_row=5'b10001;5:font_row=5'b10001;6:font_row=5'b11110;default:font_row=5'b00000;endcase
             "E":case(row)0:font_row=5'b11111;1:font_row=5'b10000;2:font_row=5'b10000;3:font_row=5'b11110;4:font_row=5'b10000;5:font_row=5'b10000;6:font_row=5'b11111;default:font_row=5'b00000;endcase
+            "F":case(row)0:font_row=5'b11111;1:font_row=5'b10000;2:font_row=5'b10000;3:font_row=5'b11110;4:font_row=5'b10000;5:font_row=5'b10000;6:font_row=5'b10000;default:font_row=5'b00000;endcase
             "H":case(row)0:font_row=5'b10001;1:font_row=5'b10001;2:font_row=5'b10001;3:font_row=5'b11111;4:font_row=5'b10001;5:font_row=5'b10001;6:font_row=5'b10001;default:font_row=5'b00000;endcase
             "I":case(row)0:font_row=5'b01110;1:font_row=5'b00100;2:font_row=5'b00100;3:font_row=5'b00100;4:font_row=5'b00100;5:font_row=5'b00100;6:font_row=5'b01110;default:font_row=5'b00000;endcase
             "L":case(row)0:font_row=5'b10000;1:font_row=5'b10000;2:font_row=5'b10000;3:font_row=5'b10000;4:font_row=5'b10000;5:font_row=5'b10000;6:font_row=5'b11111;default:font_row=5'b00000;endcase
@@ -557,14 +593,13 @@ module vga_render #(
         ball_distance_squared = ({11'd0, ball_dx} * {11'd0, ball_dx}) + ({11'd0, ball_dy} * {11'd0, ball_dy});
         ball_radius_squared   = {5'd0, ball_radius} * {5'd0, ball_radius};
 
-        // 加上矩形邊界盒過濾，防止遠處溢位造成圓圈雜訊
         in_ball = valid && (scene2 || (pitch_time_ms != 0)) &&
                   (ball_dx <= {5'd0, ball_radius}) && (ball_dy <= {5'd0, ball_radius}) &&
                   (ball_distance_squared <= {11'd0, ball_radius_squared});
         in_object = (canvas_x >= object_x) && (canvas_x < object_x + IMAGE_W) && (canvas_y >= object_y) && (canvas_y < object_y + IMAGE_H);
     end
 
-    // 封面文字："SHOHEI V.S. OHTANI" (18 字，4 倍放大：每字寬 24 px，總寬 432 px，置中 X:104~536, Y:226~254)
+    // 封面文字："SHOHEI V.S. OHTANI"
     always_comb begin
         logic [9:0] tx, ty; logic [4:0] idx; logic [2:0] col, row; logic [7:0] ch; logic [4:0] bits;
         in_title_text = 1'b0; ch = " ";
@@ -612,6 +647,26 @@ module vga_render #(
                 if (is_hit_result) begin case(r_idx)0:rch="H";1:rch="I";2:rch="T";default:rch=" ";endcase result_text_rgb=12'h0F0; end
                 else begin case(r_idx)0:rch="O";1:rch="U";2:rch="T";default:rch=" ";endcase result_text_rgb=12'hF22; end
                 rbits = font_row(rch, r_row); if (rbits[4 - r_col]) in_result_text = 1'b1;
+            end
+        end
+    end
+
+    // 等待按左鍵提示："BUTTON LEFT"（2 倍放大，X: 254~386, Y: 74~88）
+    always_comb begin
+        logic [9:0] bx, by; logic [3:0] b_idx; logic [2:0] b_col, b_row; logic [7:0] bch; logic [4:0] bbits;
+        in_btnL_prompt = 1'b0; bch = " ";
+        if (show_btnL_prompt && valid && canvas_x >= 10'd254 && canvas_x < 10'd386 && canvas_y >= 9'd74 && canvas_y < 9'd88) begin
+            bx = canvas_x - 10'd254; by = canvas_y - 9'd74;
+            b_idx = bx / 10'd12; b_col = (bx % 10'd12) >> 1; b_row = by >> 1;
+            if (b_col < 3'd5) begin
+                case (b_idx)
+                    4'd0: bch="B"; 4'd1: bch="U"; 4'd2: bch="T"; 4'd3: bch="T";
+                    4'd4: bch="O"; 4'd5: bch="N"; 4'd6: bch=" ";
+                    4'd7: bch="L"; 4'd8: bch="E"; 4'd9: bch="F"; 4'd10: bch="T";
+                    default: bch=" ";
+                endcase
+                bbits = font_row(bch, b_row);
+                if (bbits[4 - b_col]) in_btnL_prompt = 1'b1;
             end
         end
     end
@@ -698,12 +753,14 @@ module vga_render #(
         if (reset) begin
             background_valid_q <= 1'b0; hit_image_q <= 1'b0; zone_border_q <= 1'b0; in_ball_q <= 1'b0; in_object_q <= 1'b0; bat_hollow_q <= 1'b0;
             in_wall_zone_q <= 1'b0; wall_zone_rgb_q <= 12'h000; in_result_text_q <= 1'b0; result_text_rgb_q <= 12'h000;
+            in_btnL_prompt_q <= 1'b0;
             in_gameover_text_q <= 1'b0; gameover_rgb_q <= 12'h000; in_title_text_q <= 1'b0; in_title_screen_q <= 1'b1; in_sb_q <= 1'b0; sb_rgb_q <= 12'h000;
         end else begin
             background_valid_q <= valid && in_canvas; hit_image_q <= in_hit_image; zone_border_q <= valid && zone_border && !scene2;
             in_ball_q <= in_ball; in_object_q <= valid && in_object && !scene2; bat_hollow_q <= bat_hollow;
             in_wall_zone_q <= in_wall_zone; wall_zone_rgb_q <= wall_zone_rgb;
             in_result_text_q <= in_result_text; result_text_rgb_q <= result_text_rgb;
+            in_btnL_prompt_q <= in_btnL_prompt;
             in_gameover_text_q <= in_gameover_text; gameover_rgb_q <= gameover_rgb;
             in_title_text_q <= in_title_text; in_title_screen_q <= in_title_screen; in_sb_q <= in_sb; sb_rgb_q <= sb_rgb;
         end
@@ -726,6 +783,7 @@ module vga_render #(
                 else begin vga_r = bat_pixel[11:8]; vga_g = bat_pixel[7:4]; vga_b = bat_pixel[3:0]; end
             end
             if (in_result_text_q) begin vga_r = result_text_rgb_q[11:8]; vga_g = result_text_rgb_q[7:4]; vga_b = result_text_rgb_q[3:0]; end
+            if (in_btnL_prompt_q) begin vga_r = 4'hF; vga_g = 4'hF; vga_b = 4'h0; end
             if (in_sb_q) begin vga_r = sb_rgb_q[11:8]; vga_g = sb_rgb_q[7:4]; vga_b = sb_rgb_q[3:0]; end
         end
     end

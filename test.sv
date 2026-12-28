@@ -41,13 +41,13 @@ module top_pitch_vga (
     // 封面與控制狀態
     logic in_title_screen, pitcher_ready, batter_ready, next_pitch_pulse, ready_tx_req;
     logic [1:0] pitch_type; logic [4:0] aim_x, aim_y; logic pitch_start, pitch_done; logic [2:0] pitch_state; logic [15:0] pitcher_led;
-    logic game_over; logic [1:0] game_result;
+    logic game_over, game_over_pending; logic [6:0] game_over_cnt; logic [1:0] game_result;
 
     pitcher_test u_pitcher (
         .clk(clk_25m), .rst(rst), .tick_60hz(frame_tick),
         .up(up), .down(down), .left(left), .right(right),
-        .btn_confirm(btnR_1pulse && !game_over && !in_title_screen),
-        .btn_cancel(btnL_1pulse && !game_over && !in_title_screen),
+        .btn_confirm(btnR_1pulse && !game_over && !game_over_pending && !in_title_screen),
+        .btn_cancel(btnL_1pulse && !game_over && !game_over_pending && !in_title_screen),
         .pitch_done(pitch_done), .next_pitch_pulse(next_pitch_pulse),
         .pitch_type(pitch_type), .aim_x(aim_x), .aim_y(aim_y),
         .pitch_start(pitch_start), .state_out(pitch_state), .LED(pitcher_led)
@@ -97,14 +97,25 @@ module top_pitch_vga (
             fb_rx_meta <= 0; fb_rx_sync <= 0; fb_rx_seen <= 0;
             away_score <= 4'd2; home_score <= 4'd3; sb_balls <= 0; sb_strikes <= 0; sb_outs <= 0; sb_bases <= 3'b000;
             hit_anim_active <= 0; hit_result_show <= 0; hit_result_is_hit <= 0; hit_anim_cnt <= 0; hit_anim_dir <= 3'd2; hit_anim_type <= 2'd1;
-            game_over <= 0; game_result <= 0; in_title_screen <= 1'b1; pitcher_ready <= 0; batter_ready <= 0; next_pitch_pulse <= 0; ready_tx_req <= 0;
+            game_over <= 0; game_over_pending <= 0; game_over_cnt <= 0; game_result <= 0;
+            in_title_screen <= 1'b1; pitcher_ready <= 0; batter_ready <= 0; next_pitch_pulse <= 0; ready_tx_req <= 0;
         end else begin
             fb_rx_meta <= fb_rx_toggle; fb_rx_sync <= fb_rx_meta;
             next_pitch_pulse <= 1'b0; ready_tx_req <= 1'b0;
 
+            // 延遲約 2 秒 (120 幀) 後才跳進全黑結束畫面
+            if (game_over_pending && !game_over && frame_tick) begin
+                if (game_over_cnt == 7'd119) begin
+                    game_over_pending <= 1'b0;
+                    game_over         <= 1'b1;
+                end else begin
+                    game_over_cnt <= game_over_cnt + 7'd1;
+                end
+            end
+
             if (in_title_screen && btnR_1pulse && !pitcher_ready) begin
                 pitcher_ready <= 1'b1;
-                ready_tx_req  <= 1'b1; // 通知打者投手已準備完成
+                ready_tx_req  <= 1'b1;
             end
             if (in_title_screen && pitcher_ready && batter_ready) in_title_screen <= 1'b0;
 
@@ -118,7 +129,7 @@ module top_pitch_vga (
                 fb_rx_seen <= fb_rx_sync;
                 if (fb_data_clk == 6'd4) batter_ready <= 1'b1;
                 else if (fb_data_clk == 6'd3) next_pitch_pulse <= 1'b1;
-                else if (!game_over) begin
+                else if (!game_over && !game_over_pending) begin
                     next_away = away_score; next_outs = sb_outs;
                     if (fb_data_clk[5]) begin
                         fb_type = fb_data_clk[4:3]; fb_dir = fb_data_clk[2:0];
@@ -148,8 +159,11 @@ module top_pitch_vga (
                             else sb_bases <= {sb_bases[2:1], 1'b1};
                         end else sb_balls <= sb_balls + 2'd1;
                     end
-                    if (next_away > home_score) begin game_over <= 1'b1; game_result <= 2'd2; end
-                    else if (next_outs == 2'd3) begin game_over <= 1'b1; game_result <= (next_away == home_score) ? 2'd3 : 2'd1; end
+                    if (next_away > home_score) begin
+                        game_over_pending <= 1'b1; game_over_cnt <= 7'd0; game_result <= 2'd2;
+                    end else if (next_outs == 2'd3) begin
+                        game_over_pending <= 1'b1; game_over_cnt <= 7'd0; game_result <= (next_away == home_score) ? 2'd3 : 2'd1;
+                    end
                 end
             end
         end
@@ -166,7 +180,6 @@ module top_pitch_vga (
         .vgaRed(vgaRed), .vgaGreen(vgaGreen), .vgaBlue(vgaBlue)
     );
 
-    // 跨時脈觸發傳送 (25MHz -> 100MHz)
     logic pitch_start_r1, pitch_start_r2, pitch_start_r3, ready_r1, ready_r2, ready_r3;
     always_ff @(posedge clk) begin
         if (rst) begin pitch_start_r1 <= 0; pitch_start_r2 <= 0; pitch_start_r3 <= 0; ready_r1 <= 0; ready_r2 <= 0; ready_r3 <= 0; end
@@ -248,7 +261,6 @@ module pitcher_test (
                 end
                 STATE_SEND: begin pitch_start <= 1'b1; state <= STATE_WAIT; end
                 STATE_WAIT: if (pitch_done) state <= STATE_WAIT_NEXT;
-                // 停在這裡，直到打者按 btnL (收到 next_pitch_pulse) 才回到選球畫面
                 STATE_WAIT_NEXT: if (next_pitch_pulse) state <= STATE_TYPE;
                 default: state <= STATE_TYPE;
             endcase
@@ -379,7 +391,6 @@ module renderer (
     assign aim_px = ZONE_CX + (($signed({1'b0, aim_x}) - 11'sd16) <<< 2);
     assign aim_py = ZONE_CY + (($signed({1'b0, aim_y}) - 11'sd16) <<< 2);
 
-    // 徹底拔除無限圓圈：先做矩形邊界盒過濾，再用 24-bit 無號數算平方
     logic signed [11:0] dx, dy, hdx, hdy, adx, ady;
     logic [11:0] abs_dx, abs_dy, abs_hdx, abs_hdy, abs_adx, abs_ady;
     logic in_ball, in_hit_ball, in_aim_circle, in_zone;
@@ -412,7 +423,6 @@ module renderer (
         end
     end
 
-    // 封面文字："SHOHEI V.S. OHTANI"
     logic in_title_text;
     always_comb begin
         logic [9:0] tx, ty; logic [4:0] idx; logic [2:0] col, row; logic [7:0] ch; logic [4:0] bits;
@@ -536,7 +546,7 @@ module renderer (
         video_on_d <= video_on; in_ball_d <= in_ball; in_hit_ball_d <= in_hit_ball; in_trail_d <= in_trail_dot;
         in_aim_d <= in_aim_circle; in_zone_d <= in_zone; in_ui_cross_d <= in_ui_cross; in_ui_text_d <= in_ui_text;
         in_result_txt_d <= in_result_txt; result_txt_rgb_d <= result_txt_rgb;
-        in_gameover_txt_d <= in_gameover_text; gameover_rgb_d <= gameover_rgb;
+        in_gameover_txt_d <= in_gameover_txt; gameover_rgb_d <= gameover_rgb;
         in_title_text_d <= in_title_text; in_title_screen_d <= in_title_screen; in_sb_d <= in_sb; sb_rgb_d <= sb_rgb;
     end
 
