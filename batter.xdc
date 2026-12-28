@@ -53,6 +53,10 @@ set_property PACKAGE_PIN U19 [get_ports {LED[2]}]
     set_property IOSTANDARD LVCMOS33 [get_ports {LED[2]}]
 set_property PACKAGE_PIN V19 [get_ports {LED[3]}]
     set_property IOSTANDARD LVCMOS33 [get_ports {LED[3]}]
+set_property PACKAGE_PIN W18 [get_ports {LED[4]}]
+   set_property IOSTANDARD LVCMOS33 [get_ports {LED[4]}]
+set_property PACKAGE_PIN U15 [get_ports {LED[5]}]
+   set_property IOSTANDARD LVCMOS33 [get_ports {LED[5]}]
 
 # 7 segment display
 # set_property PACKAGE_PIN W7 [get_ports {DISPLAY[0]}]
@@ -170,40 +174,12 @@ set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[4]}]
 ## Sch name = JB8
 set_property PACKAGE_PIN A17 [get_ports {pmod_tx_data[5]}]
 set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[5]}]
-## Sch name = JB9
-set_property PACKAGE_PIN C15 [get_ports {pmod_tx_data[6]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[6]}]
-## Sch name = JB10
-set_property PACKAGE_PIN C16 [get_ports {pmod_tx_data[7]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[7]}]
-
-
-
-## Pmod Header JC
-## Sch name = JC1
-set_property PACKAGE_PIN K17 [get_ports {pmod_tx_data[8]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[8]}]
-## Sch name = JC2
-set_property PACKAGE_PIN M18 [get_ports {pmod_tx_data[9]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[9]}]
-## Sch name = JC3
-set_property PACKAGE_PIN N17 [get_ports {pmod_tx_data[10]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[10]}]
-## Sch name = JC4
-set_property PACKAGE_PIN P18 [get_ports {pmod_tx_data[11]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[11]}]
-## Sch name = JC7
-set_property PACKAGE_PIN L17 [get_ports pmod_valid_in]
+## Sch name = JB9 (REQ from pitcher)
+set_property PACKAGE_PIN C15 [get_ports pmod_valid_in]
 set_property IOSTANDARD LVCMOS33 [get_ports pmod_valid_in]
-## Sch name = JC8
-set_property PACKAGE_PIN M19 [get_ports pmod_ack_out]
+## Sch name = JB10 (ACK to pitcher)
+set_property PACKAGE_PIN C16 [get_ports pmod_ack_out]
 set_property IOSTANDARD LVCMOS33 [get_ports pmod_ack_out]
-## Sch name = JC9
-# set_property PACKAGE_PIN P17 [get_ports {JC[6]}]
-#    set_property IOSTANDARD LVCMOS33 [get_ports {JC[6]}]
-## Sch name = JC10
-# set_property PACKAGE_PIN R18 [get_ports {JC[7]}]
-#    set_property IOSTANDARD LVCMOS33 [get_ports {JC[7]}]
 
 
 ## Pmod Header JXADC

@@ -151,6 +151,7 @@ set_property PACKAGE_PIN L1 [get_ports {LED[15]}]
 
 ## Pmod Header JB
 ## Sch name = JB1
+<<<<<<< HEAD
 set_property PACKAGE_PIN A14 [get_ports {JSTK_CS}]
    set_property IOSTANDARD LVCMOS33 [get_ports {JSTK_CS}]
 # Sch name = JB2
@@ -202,6 +203,34 @@ set_property PACKAGE_PIN B16 [get_ports {JSTK_SCLK}]
 ## Sch name = JC10
 # set_property PACKAGE_PIN R18 [get_ports {JC[7]}]
 #    set_property IOSTANDARD LVCMOS33 [get_ports {JC[7]}]
+=======
+set_property PACKAGE_PIN A14 [get_ports {pmod_tx_data[0]}]
+   set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[0]}]
+# Sch name = JB2
+set_property PACKAGE_PIN A16 [get_ports {pmod_tx_data[1]}]
+   set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[1]}]
+# Sch name = JB3
+set_property PACKAGE_PIN B15 [get_ports {pmod_tx_data[2]}]
+   set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[2]}]
+# Sch name = JB4
+set_property PACKAGE_PIN B16 [get_ports {pmod_tx_data[3]}]
+   set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[3]}]
+ ## Sch name = JB7
+  set_property PACKAGE_PIN A15 [get_ports {pmod_tx_data[4]}]
+     set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[4]}]
+ ## Sch name = JB8
+  set_property PACKAGE_PIN A17 [get_ports {pmod_tx_data[5]}]
+     set_property IOSTANDARD LVCMOS33 [get_ports {pmod_tx_data[5]}]
+## Sch name = JB9 (REQ to batter)
+set_property PACKAGE_PIN C15 [get_ports pmod_valid_out]
+set_property IOSTANDARD LVCMOS33 [get_ports pmod_valid_out]
+## Sch name = JB10 (ACK from batter)
+set_property PACKAGE_PIN C16 [get_ports pmod_ack_in]
+set_property IOSTANDARD LVCMOS33 [get_ports pmod_ack_in]
+
+
+
+>>>>>>> 8c829bd75a2630627c50fa69d569e10b93c28f21
 
 
 ## Pmod Header JXADC

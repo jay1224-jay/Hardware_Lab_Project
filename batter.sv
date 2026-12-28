@@ -8,7 +8,7 @@ module batter #(
     input  logic       btnR,
     input  logic [15:0] sw,
     input  logic       pmod_valid_in,
-    input  logic [11:0] pmod_tx_data,
+    input  logic [5:0] pmod_tx_data,
     output logic       JSTK_MOSI,
     output logic       JSTK_SCLK,
     output logic       JSTK_CS,
@@ -18,7 +18,7 @@ module batter #(
     output logic [3:0] vgaRed,
     output logic [3:0] vgaGreen,
     output logic [3:0] vgaBlue,
-    output logic [3:0] LED
+    output logic [15:0] LED
 );
 
     logic pclk;
@@ -41,31 +41,34 @@ module batter #(
     logic [9:0] source_ball_y;
     logic [10:0] source_pitch_time_ms;
     logic        link_rx_start;
-    logic [11:0] link_rx_data;
-    logic [11:0] link_packet_clk;
+    logic [5:0] link_rx_data;
+    logic [5:0] link_packet_clk;
     logic        link_packet_toggle;
     logic        packet_toggle_meta;
     logic        packet_toggle_sync;
     logic        packet_toggle_seen;
     logic        packet_event;
-    logic [11:0] scaled_x_product;
-    logic [11:0] scaled_y_product;
-    logic [11:0] scaled_x_offset;
-    logic [11:0] scaled_y_offset;
-    logic [9:0]  packet_ball_x;
-    logic [9:0]  packet_ball_y;
-    logic [9:0]  received_ball_x;
-    logic [9:0]  received_ball_y;
+    logic [4:0]  received_aim_x;
+    logic [4:0]  received_aim_y;
     logic [1:0]  received_pitch_type;
     logic [10:0] received_pitch_time_ms;
-    logic [1:0]  packet_gap_frames;
+    logic [1:0]  rx_field;
     logic        packet_active;
+    logic        live_pitch_start;
+    logic signed [10:0] live_ball_x;
+    logic signed [10:0] live_ball_y;
     logic test_frame_end;
     logic [8:0] frame_x;
     logic [7:0] frame_y;
     logic [9:0] frame_ball_x;
     logic [9:0] frame_ball_y;
     logic [10:0] frame_pitch_time_ms;
+    logic [4:0] frame_aim_x;
+    logic [4:0] frame_aim_y;
+    logic [1:0] frame_pitch_type;
+    logic [4:0] source_aim_x;
+    logic [4:0] source_aim_y;
+    logic [1:0] source_pitch_type;
     logic       vsync_d;
     logic       bat_hollow = 1'b1;
     logic       frame_bat_hollow = 1'b1;
@@ -90,12 +93,12 @@ module batter #(
     assign packet_event = packet_toggle_sync != packet_toggle_seen;
 
     handshake #(
-        .WIDTH(12)
+        .WIDTH(6)
     ) batter_handshake (
         .clk(clk),
         .rst(rst),
         .tx_start(1'b0),
-        .tx_data(12'd0),
+        .tx_data(6'd0),
         .tx_busy(),
         .pmod_valid(),
         .pmod_rx_data(),
@@ -109,7 +112,7 @@ module batter #(
 
     always_ff @(posedge clk) begin
         if (rst) begin
-            link_packet_clk <= 12'd0;
+            link_packet_clk <= 6'd0;
             link_packet_toggle <= 1'b0;
         end else if (link_rx_start) begin
             link_packet_clk <= link_rx_data;
@@ -117,52 +120,51 @@ module batter #(
         end
     end
 
-    always_comb begin
-        scaled_x_product = {7'd0, link_packet_clk[9:5]} * 12'd109;
-        scaled_y_product = {7'd0, link_packet_clk[4:0]} * 12'd109;
-        scaled_x_offset = scaled_x_product / 12'd31;
-        scaled_y_offset = scaled_y_product / 12'd31;
-        packet_ball_x = 10'd265 + scaled_x_offset[9:0];
-        packet_ball_y = 10'd220 + scaled_y_offset[9:0];
-    end
-
     always_ff @(posedge pclk) begin
         if (rst) begin
             packet_toggle_meta <= 1'b0;
             packet_toggle_sync <= 1'b0;
             packet_toggle_seen <= 1'b0;
-            received_ball_x <= 10'd320;
-            received_ball_y <= 10'd275;
+            received_aim_x <= 5'd16;
+            received_aim_y <= 5'd16;
             received_pitch_type <= 2'd0;
             received_pitch_time_ms <= 11'd0;
-            packet_gap_frames <= 2'd0;
+            rx_field <= 2'd0;
             packet_active <= 1'b0;
+            live_pitch_start <= 1'b0;
         end else begin
+            live_pitch_start <= 1'b0;
             packet_toggle_meta <= link_packet_toggle;
             packet_toggle_sync <= packet_toggle_meta;
 
             if (packet_event) begin
                 packet_toggle_seen <= packet_toggle_sync;
-                received_ball_x <= packet_ball_x;
-                received_ball_y <= packet_ball_y;
-                if (!packet_active ||
-                    (link_packet_clk[11:10] != received_pitch_type))
-                    received_pitch_time_ms <= 11'd0;
-                received_pitch_type <= link_packet_clk[11:10];
-                packet_gap_frames <= 2'd0;
-                packet_active <= 1'b1;
+                case (rx_field)
+                    2'd0: begin
+                        received_aim_x <= link_packet_clk[4:0];
+                        rx_field <= 2'd1;
+                    end
+                    2'd1: begin
+                        received_aim_y <= link_packet_clk[4:0];
+                        rx_field <= 2'd2;
+                    end
+                    default: begin
+                        received_pitch_type <= link_packet_clk[1:0];
+                        received_pitch_time_ms <= 11'd0;
+                        packet_active <= 1'b1;
+                        live_pitch_start <= 1'b1;
+                        rx_field <= 2'd0;
+                    end
+                endcase
             end
 
-            if (test_frame_end && packet_active && !packet_event) begin
-                if (packet_gap_frames == 2'd2) begin
-                    received_pitch_time_ms <= 11'd0;
-                    packet_gap_frames <= 2'd0;
-                    packet_active <= 1'b0;
-                end else begin
-                    received_pitch_time_ms <= received_pitch_time_ms +
-                                              TEST_TIME_STEP_MS;
-                    packet_gap_frames <= packet_gap_frames + 2'd1;
-                end
+            if (renderer_hit || renderer_miss)
+                packet_active <= 1'b0;
+
+            if (test_frame_end && packet_active && !renderer_hit &&
+                !renderer_miss) begin
+                received_pitch_time_ms <= received_pitch_time_ms +
+                                          TEST_TIME_STEP_MS;
             end
         end
     end
@@ -247,6 +249,9 @@ module batter #(
                 source_ball_x = trajectory_ball_x[9:0];
                 source_ball_y = trajectory_ball_y[9:0];
                 source_pitch_time_ms = elapsed_pitch_ms;
+                source_aim_x = 5'd16;
+                source_aim_y = 5'd16;
+                source_pitch_type = pitch_type;
             end
 
             trajectory_batter #(
@@ -268,10 +273,32 @@ module batter #(
                 .pitch_done(trajectory_pitch_done)
             );
         end else begin : live_ball_source
+            trajectory_batter #(
+                .PITCH_DELAY_FRAMES(0),
+                .PITCH_TRAVEL_FRAMES(60)
+            ) live_trajectory (
+                .clk(pclk),
+                .rst(rst),
+                .frame_tick(test_frame_end),
+                .pitch_start(live_pitch_start),
+                .pitch_reset(renderer_hit || renderer_miss),
+                .pitch_type(received_pitch_type),
+                .aim_x(received_aim_x),
+                .aim_y(received_aim_y),
+                .ball_x(live_ball_x),
+                .ball_y(live_ball_y),
+                .ball_r(),
+                .pitch_active(),
+                .pitch_done()
+            );
+
             always_comb begin
-                source_ball_x = received_ball_x;
-                source_ball_y = received_ball_y;
+                source_ball_x = live_ball_x[9:0];
+                source_ball_y = live_ball_y[9:0];
                 source_pitch_time_ms = received_pitch_time_ms;
+                source_aim_x = received_aim_x;
+                source_aim_y = received_aim_y;
+                source_pitch_type = received_pitch_type;
             end
         end
     endgenerate
@@ -341,6 +368,9 @@ module batter #(
             frame_ball_x <= 10'd0;
             frame_ball_y <= 10'd0;
             frame_pitch_time_ms <= 11'd0;
+            frame_aim_x <= 5'd16;
+            frame_aim_y <= 5'd16;
+            frame_pitch_type <= 2'd0;
             vsync_d      <= 1'b1;
             scene2_active <= 1'b0;
             frame_scene2 <= 1'b0;
@@ -382,6 +412,9 @@ module batter #(
                 frame_ball_x <= ball_x_sync;
                 frame_ball_y <= ball_y_sync;
                 frame_pitch_time_ms <= pitch_time_sync;
+                frame_aim_x <= source_aim_x;
+                frame_aim_y <= source_aim_y;
+                frame_pitch_type <= source_pitch_type;
                 frame_scene2 <= scene2_active;
                 frame_bat_hollow <= bat_hollow;
                 frame_debug_mode <= debug_switch_sync;
@@ -416,6 +449,8 @@ module batter #(
         .pitch_time_ms(frame_pitch_time_ms),
         .image_x(frame_x),
         .image_y(frame_y),
+        .aim_x(frame_aim_x),
+        .aim_y(frame_aim_y),
         .scene2(frame_scene2),
         .debug_mode(frame_debug_mode),
         .swing_pulse(btn_deb_one && !scene2_active && bat_hollow),
@@ -433,6 +468,8 @@ module batter #(
         LED[1] = image_x_sync < 9'd112;
         LED[2] = image_x_sync > 9'd128;
         LED[3] = image_y_sync > 8'd137;
+        LED[5:4] = frame_pitch_type;
+        LED[15:6] = received_aim_x;
     end
 
 endmodule

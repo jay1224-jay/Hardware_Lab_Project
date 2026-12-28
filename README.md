@@ -55,10 +55,10 @@ The Batter FPGA is responsible for:
 - Displaying the batter bitmap at 150x19 pixels, scaled from its 150x15 source.
 - Moving the bat continuously from the stick's center-relative deflection while keeping its center inside the strike zone.
 - Limiting valid contact to the leftmost 60% of the bat, split into three equal sections that launch left, straight, or right trajectories.
-- Receiving `{pitch_type[1:0], x[4:0], y[4:0]}` over the PMOD handshake. The 5-bit coordinates span the 32x32 strike zone and are scaled to its 110x110-pixel display area. The batter derives elapsed pitch time locally at 17 ms per VGA frame; swinging only counts as a hit from 900 through 1100 ms.
+- Receiving the pitch aim and type through three 6-bit PMOD REQ/ACK transactions in this order: `aim_x[4:0]`, `aim_y[4:0]`, then `pitch_type[1:0]`. The batter uses these values to generate the local incoming-ball trajectory. Elapsed pitch time advances locally at 17 ms per VGA frame; swinging only counts as a hit from 900 through 1100 ms.
 - Starting with a hollow bat for positioning; `btnR` swings it solid and checks for a hit. A hit enters Scene 2, while a miss restores the hollow bat. Both buttons use a 10 ms debounce and single-cycle pulse generation in the pixel-clock domain.
 
-The `batter` module defaults to `TEST_BALL_ANIMATION=0`, receiving live pitch updates through the PMOD handshake. The packet is `{pitch_type[1:0], x[4:0], y[4:0]}`; x/y values 0 through 31 map to pixel coordinates 265 through 374 and 220 through 329 inside the strike zone. Elapsed time is generated locally at 17 ms per VGA frame and resets after three consecutive frame boundaries without a packet. Set `TEST_BALL_ANIMATION=1` to use the local `trajectory_batter` demo, which automatically cycles through all four pitch types (4-seam, curve, split, and sinker). The incoming ball grows from radius 4 to 12 pixels as it approaches. On a hit, the left, center, or right 20% section of the hittable bat selects a parabolic path toward screen X=120, 320, or 520, respectively. In the behind-the-plate scene, the ball starts near home plate, arcs upward, descends toward the outfield, and shrinks with distance. A pitch that passes 1100 ms without a hit resolves as a strike; on a miss/strike, the test animation waits 180 VGA frames (about three seconds) before restarting.
+The `batter` module defaults to `TEST_BALL_ANIMATION=0`. For each pitch, the pitcher sends exactly three separate 6-bit values over the PMOD handshake: `{1'b0, aim_x[4:0]}`, `{1'b0, aim_y[4:0]}`, and `{4'b0, pitch_type[1:0]}`. The batter starts its local `trajectory_batter` animation after receiving the complete sequence; 5-bit aim coordinates select the target in the strike zone. Set `TEST_BALL_ANIMATION=1` to use the local demo, which automatically cycles through all four pitch types (4-seam, curve, split, and sinker). The incoming ball grows from radius 4 to 12 pixels as it approaches. On a hit, the left, center, or right 20% section of the hittable bat selects a parabolic path toward screen X=120, 320, or 520, respectively. In the behind-the-plate scene, the ball starts near home plate, arcs upward, descends toward the outfield, and shrinks with distance. A pitch that passes 1100 ms without a hit resolves as a strike; on a miss/strike, the test animation waits 180 VGA frames (about three seconds) before restarting.
 
 On the batter board, `sw[0]` enables debug overlays without changing gameplay. Scene 1 marks the current ball position with a crosshair, outlines and tints the hittable 60% of the bat, and colors the ball red from 900 through 1100 ms (white otherwise). Scene 2 shows a cyan dotted trace of the ball's parabolic flight path.
 
@@ -87,9 +87,9 @@ The system consists of two independent FPGA boards.
 
 The two FPGA boards communicate through PMOD connectors.
 
-The batter receiver uses a 12-bit packet bus, `pmod_valid_in`, and `pmod_ack_out`. In `batter.xdc`, packet bits `[7:0]` are on JB, bits `[11:8]` are on JC1-JC4, valid is on JC7, and acknowledge is on JC8. Wire these signals to the corresponding transmitter data, valid, and ack signals on the other FPGA.
+The batter receiver uses a 6-bit data bus, `pmod_valid_in` (REQ), and `pmod_ack_out` (ACK). Both boards map the six data bits to JB1-JB4, JB7, and JB8; REQ is on JB9 and ACK is on JB10. Wire corresponding JB pins between the pitcher and batter boards, including a shared ground.
 
-A handshake protocol coordinates data transmission and reception to reduce data loss and ensure reliable communication. The packet bit layout is `{pitch_type[1:0], x[4:0], y[4:0]}`.
+A 3-cycle REQ/ACK handshake sequence sends aim X, aim Y, and pitch type as separate data values for every pitch. The data bus remains stable for each transaction until the receiver acknowledges it.
 
 The initial implementation focuses on transmitting ball position information from the Pitcher FPGA to the Batter FPGA.
 
