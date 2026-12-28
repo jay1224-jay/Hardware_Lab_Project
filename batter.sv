@@ -8,7 +8,7 @@ module batter #(
     input  logic       btnR,
     input  logic [15:0] sw,
     input  logic       pmod_valid_in,
-    input  logic [5:0] pmod_tx_data,
+    input  logic [5:0] pmod_rx_data,
     output logic       JSTK_MOSI,
     output logic       JSTK_SCLK,
     output logic       JSTK_CS,
@@ -18,7 +18,9 @@ module batter #(
     output logic [3:0] vgaRed,
     output logic [3:0] vgaGreen,
     output logic [3:0] vgaBlue,
-    output logic [15:0] LED
+    output logic [15:0] LED,
+    output logic [6:0] DISPLAY,
+    output logic [3:0] DIGIT
 );
 
     logic pclk;
@@ -101,12 +103,12 @@ module batter #(
         .tx_data(6'd0),
         .tx_busy(),
         .pmod_valid(),
-        .pmod_rx_data(),
+        .pmod_tx_data(),
         .pmod_ack_in(1'b0),
         .rx_start(link_rx_start),
         .rx_data(link_rx_data),
         .pmod_valid_in(pmod_valid_in),
-        .pmod_tx_data(pmod_tx_data),
+        .pmod_rx_data(pmod_rx_data),
         .pmod_ack_out(pmod_ack_out)
     );
 
@@ -141,15 +143,15 @@ module batter #(
                 packet_toggle_seen <= packet_toggle_sync;
                 case (rx_field)
                     2'd0: begin
-                        received_aim_x <= link_packet_clk[4:0];
+                        received_pitch_type <= link_packet_clk[1:0];
                         rx_field <= 2'd1;
                     end
                     2'd1: begin
-                        received_aim_y <= link_packet_clk[4:0];
+                        received_aim_x <= link_packet_clk[4:0];
                         rx_field <= 2'd2;
                     end
                     default: begin
-                        received_pitch_type <= link_packet_clk[1:0];
+                        received_aim_y <= link_packet_clk[4:0];
                         received_pitch_time_ms <= 11'd0;
                         packet_active <= 1'b1;
                         live_pitch_start <= 1'b1;
@@ -446,7 +448,7 @@ module batter #(
         .v_cnt(v_cnt),
         .ball_x(frame_ball_x),
         .ball_y(frame_ball_y),
-        .pitch_time_ms(frame_pitch_time_ms),
+        .pitch_time_ms(20),
         .image_x(frame_x),
         .image_y(frame_y),
         .aim_x(frame_aim_x),
@@ -468,8 +470,17 @@ module batter #(
         LED[1] = image_x_sync < 9'd112;
         LED[2] = image_x_sync > 9'd128;
         LED[3] = image_y_sync > 8'd137;
-        LED[5:4] = frame_pitch_type;
-        LED[15:6] = received_aim_x;
+        LED[9:4] = link_rx_data;
+        LED[14:10] = received_pitch_type;
+        LED[15] = TEST_BALL_ANIMATION;
     end
+
+    SevenSegment sv(
+        DISPLAY,
+        DIGIT,
+        received_pitch_time_ms,
+        rst,
+        clk
+    );
 
 endmodule
