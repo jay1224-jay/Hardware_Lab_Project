@@ -45,11 +45,15 @@ set_property PACKAGE_PIN B15 [get_ports JSTK_MISO]
 set_property PACKAGE_PIN B16 [get_ports JSTK_SCLK]
 set_property IOSTANDARD LVCMOS33 [get_ports {JSTK_CS JSTK_MOSI JSTK_MISO JSTK_SCLK}]
 
-## Pmod Header JC (接收打者端回傳結果)
+## Pmod Header JC (接收打者端 6-bit 回傳結果)
 set_property PACKAGE_PIN K17 [get_ports pmod_fb_valid_in]
 set_property PACKAGE_PIN M18 [get_ports pmod_fb_ack_out]
 set_property PACKAGE_PIN N17 [get_ports {pmod_fb_rx_data[0]}]
 set_property PACKAGE_PIN P18 [get_ports {pmod_fb_rx_data[1]}]
+set_property PACKAGE_PIN L17 [get_ports {pmod_fb_rx_data[2]}]
+set_property PACKAGE_PIN M19 [get_ports {pmod_fb_rx_data[3]}]
+set_property PACKAGE_PIN P17 [get_ports {pmod_fb_rx_data[4]}]
+set_property PACKAGE_PIN R18 [get_ports {pmod_fb_rx_data[5]}]
 set_property IOSTANDARD LVCMOS33 [get_ports {pmod_fb_valid_in pmod_fb_ack_out pmod_fb_rx_data[*]}]
 
 ## VGA Connector

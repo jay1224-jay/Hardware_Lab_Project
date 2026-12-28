@@ -81,11 +81,15 @@ set_property PACKAGE_PIN C15 [get_ports {pmod_rx_data[4]}]
 set_property PACKAGE_PIN C16 [get_ports {pmod_rx_data[5]}]
 set_property IOSTANDARD LVCMOS33 [get_ports {pmod_valid_in pmod_ack_out pmod_rx_data[*]}]
 
-## Pmod Header JC (回傳打擊結果給投手端)
+## Pmod Header JC (回傳 6-bit 打擊結果給投手端)
 set_property PACKAGE_PIN K17 [get_ports pmod_fb_valid]
 set_property PACKAGE_PIN M18 [get_ports pmod_fb_ack_in]
 set_property PACKAGE_PIN N17 [get_ports {pmod_fb_data[0]}]
 set_property PACKAGE_PIN P18 [get_ports {pmod_fb_data[1]}]
+set_property PACKAGE_PIN L17 [get_ports {pmod_fb_data[2]}]
+set_property PACKAGE_PIN M19 [get_ports {pmod_fb_data[3]}]
+set_property PACKAGE_PIN P17 [get_ports {pmod_fb_data[4]}]
+set_property PACKAGE_PIN R18 [get_ports {pmod_fb_data[5]}]
 set_property IOSTANDARD LVCMOS33 [get_ports {pmod_fb_valid pmod_fb_ack_in pmod_fb_data[*]}]
 
 ## VGA Connector
