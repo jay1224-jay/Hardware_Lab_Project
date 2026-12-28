@@ -158,7 +158,7 @@ module top_pitch_vga (
         .trail_valid  (trail_valid)
     );
 
-    // 6. 記分板狀態：由打者端回傳結果 (fb_data_clk) 同步更新
+    // 6. 記分板狀態與打擊結果/飛球動畫
     logic [3:0] away_score;
     logic [3:0] home_score;
     logic [1:0] sb_balls;
@@ -172,6 +172,19 @@ module top_pitch_vga (
     logic       fb_rx_toggle;
     logic       fb_rx_meta, fb_rx_sync, fb_rx_seen;
 
+    logic       hit_anim_active;
+    logic       hit_result_show;
+    logic       hit_result_is_hit; // 1: HIT, 0: OUT
+    logic [6:0] hit_anim_cnt;
+    logic signed [10:0] hit_ball_x, hit_ball_y;
+    logic [5:0]         hit_ball_r;
+
+    always_comb begin
+        hit_ball_x = 11'sd367;
+        hit_ball_y = 11'sd250 - $signed({4'd0, hit_anim_cnt} << 2);
+        hit_ball_r = 6'd8 + (hit_anim_cnt >> 3);
+    end
+
     always_ff @(posedge clk) begin
         if (rst) begin
             fb_data_clk  <= 2'd0;
@@ -184,28 +197,46 @@ module top_pitch_vga (
 
     always_ff @(posedge clk_25m) begin
         if (rst) begin
-            fb_rx_meta <= 1'b0;
-            fb_rx_sync <= 1'b0;
-            fb_rx_seen <= 1'b0;
-            away_score <= 4'd0;
-            home_score <= 4'd0;
-            sb_balls   <= 2'd0;
-            sb_strikes <= 2'd0;
-            sb_outs    <= 2'd2;   // 2 人出局
-            sb_bases   <= 3'b111; // 滿壘
+            fb_rx_meta        <= 1'b0;
+            fb_rx_sync        <= 1'b0;
+            fb_rx_seen        <= 1'b0;
+            away_score        <= 4'd0;
+            home_score        <= 4'd0;
+            sb_balls          <= 2'd0;
+            sb_strikes        <= 2'd0;
+            sb_outs           <= 2'd2;   // 2 人出局
+            sb_bases          <= 3'b111; // 滿壘
+            hit_anim_active   <= 1'b0;
+            hit_result_show   <= 1'b0;
+            hit_result_is_hit <= 1'b0;
+            hit_anim_cnt      <= 7'd0;
         end else begin
             fb_rx_meta <= fb_rx_toggle;
             fb_rx_sync <= fb_rx_meta;
 
+            if (pitch_start) begin
+                hit_result_show <= 1'b0;
+                hit_anim_active <= 1'b0;
+            end
+
+            if (hit_anim_active && frame_tick) begin
+                if (hit_anim_cnt < 7'd63)
+                    hit_anim_cnt <= hit_anim_cnt + 7'd1;
+                else
+                    hit_anim_active <= 1'b0;
+            end
+
             if (fb_rx_sync != fb_rx_seen) begin
                 fb_rx_seen <= fb_rx_sync;
                 case (fb_data_clk)
-                    2'd1: begin // 好球（揮空或未揮進好球帶）
+                    2'd1: begin // 好球
                         if (sb_strikes == 2'd2) begin
-                            sb_strikes <= 2'd0;
-                            sb_balls   <= 2'd0;
-                            sb_outs    <= 2'd2;
-                            sb_bases   <= 3'b111;
+                            sb_strikes        <= 2'd0;
+                            sb_balls          <= 2'd0;
+                            sb_outs           <= 2'd2;
+                            sb_bases          <= 3'b111;
+                            hit_result_show   <= 1'b1;
+                            hit_result_is_hit <= 1'b0; // OUT
                         end else begin
                             sb_strikes <= sb_strikes + 2'd1;
                         end
@@ -222,8 +253,12 @@ module top_pitch_vga (
                         end
                     end
                     2'd3: begin // 打中
-                        sb_balls   <= 2'd0;
-                        sb_strikes <= 2'd0;
+                        sb_balls          <= 2'd0;
+                        sb_strikes        <= 2'd0;
+                        hit_anim_active   <= 1'b1;
+                        hit_anim_cnt      <= 7'd0;
+                        hit_result_show   <= 1'b1;
+                        hit_result_is_hit <= 1'b1; // HIT
                     end
                     default: ;
                 endcase
@@ -232,32 +267,38 @@ module top_pitch_vga (
     end
 
     renderer u_render (
-        .clk_25m      (clk_25m),
-        .rst          (rst),
-        .frame_tick   (frame_tick),
-        .video_on     (valid),
-        .px           (h_cnt),
-        .py           (v_cnt),
-        .pitch_type   (pitch_type),
-        .aim_x        (aim_x),
-        .aim_y        (aim_y),
-        .ball_x       (ball_x),
-        .ball_y       (ball_y),
-        .ball_r       (ball_r),
-        .pitch_active (pitch_active),
-        .pitch_state  (pitch_state),
-        .trail_x      (trail_x),
-        .trail_y      (trail_y),
-        .trail_valid  (trail_valid),
-        .away_score   (away_score),
-        .home_score   (home_score),
-        .balls        (sb_balls),
-        .strikes      (sb_strikes),
-        .outs         (sb_outs),
-        .bases        (sb_bases),
-        .vgaRed       (vgaRed),
-        .vgaGreen     (vgaGreen),
-        .vgaBlue      (vgaBlue)
+        .clk_25m           (clk_25m),
+        .rst               (rst),
+        .frame_tick        (frame_tick),
+        .video_on          (valid),
+        .px                (h_cnt),
+        .py                (v_cnt),
+        .pitch_type        (pitch_type),
+        .aim_x             (aim_x),
+        .aim_y             (aim_y),
+        .ball_x            (ball_x),
+        .ball_y            (ball_y),
+        .ball_r            (ball_r),
+        .pitch_active      (pitch_active),
+        .pitch_state       (pitch_state),
+        .trail_x           (trail_x),
+        .trail_y           (trail_y),
+        .trail_valid       (trail_valid),
+        .away_score        (away_score),
+        .home_score        (home_score),
+        .balls             (sb_balls),
+        .strikes           (sb_strikes),
+        .outs              (sb_outs),
+        .bases             (sb_bases),
+        .hit_anim_active   (hit_anim_active),
+        .hit_result_show   (hit_result_show),
+        .hit_result_is_hit (hit_result_is_hit),
+        .hit_ball_x        (hit_ball_x),
+        .hit_ball_y        (hit_ball_y),
+        .hit_ball_r        (hit_ball_r),
+        .vgaRed            (vgaRed),
+        .vgaGreen          (vgaGreen),
+        .vgaBlue           (vgaBlue)
     );
 
     // pitch_start (25MHz -> 100MHz)
@@ -375,13 +416,13 @@ module top_pitch_vga (
     assign disp_y    = is_locked ? latched_y    : aim_y;
 
     assign LED = {
-        disp_type,                 // LED[15:14]
-        disp_x,                    // LED[13:9]
-        disp_y,                    // LED[8:4]
-        (send_state != SEND_IDLE), // LED[3]
-        tx_busy,                   // LED[2]
-        pmod_valid,                // LED[1]
-        pmod_ack_in                // LED[0]
+        disp_type,
+        disp_x,
+        disp_y,
+        (send_state != SEND_IDLE),
+        tx_busy,
+        pmod_valid,
+        pmod_ack_in
     };
 
     handshake #(
@@ -674,6 +715,13 @@ module renderer (
     input  logic [1:0]         outs,
     input  logic [2:0]         bases,
 
+    input  logic               hit_anim_active,
+    input  logic               hit_result_show,
+    input  logic               hit_result_is_hit,
+    input  logic signed [10:0] hit_ball_x,
+    input  logic signed [10:0] hit_ball_y,
+    input  logic [5:0]         hit_ball_r,
+
     output logic [3:0]         vgaRed,
     output logic [3:0]         vgaGreen,
     output logic [3:0]         vgaBlue
@@ -878,6 +926,15 @@ module renderer (
     assign r_sq    = ball_r * ball_r;
     assign in_ball = pitch_active && (dist_sq <= r_sq);
 
+    logic signed [11:0] hdx, hdy;
+    logic [23:0]        hdist_sq, hr_sq;
+    logic               in_hit_ball;
+    assign hdx         = px_s - hit_ball_x;
+    assign hdy         = py_s - hit_ball_y;
+    assign hdist_sq    = hdx * hdx + hdy * hdy;
+    assign hr_sq       = hit_ball_r * hit_ball_r;
+    assign in_hit_ball = hit_anim_active && (hdist_sq <= hr_sq);
+
     logic in_trail_dot;
     always_comb begin
         logic signed [11:0] tdx, tdy;
@@ -997,6 +1054,42 @@ module renderer (
 
         in_ui_text = (show_up && txt_up) || (show_down && txt_down) ||
                      (show_left && txt_left) || (show_right && txt_right);
+    end
+
+    // 投手端畫面中上方顯示 OUT / HIT（X: 284~356, Y: 105~133）
+    logic        in_result_txt;
+    logic [11:0] result_txt_rgb;
+    always_comb begin
+        logic [2:0] r_idx, r_col, r_row;
+        logic [7:0] rch;
+        logic [4:0] rbits;
+
+        in_result_txt  = 1'b0;
+        result_txt_rgb = 12'h000;
+
+        if (hit_result_show &&
+            px >= 10'd284 && px < 10'd356 &&
+            py >= 10'd105 && py < 10'd133) begin
+            r_idx = (px - 10'd284) / 10'd24;
+            r_col = ((px - 10'd284) % 10'd24) >> 2;
+            r_row = (py - 10'd105) >> 2;
+            if (r_col < 3'd5) begin
+                if (hit_result_is_hit) begin
+                    case (r_idx)
+                        3'd0: rch = "H"; 3'd1: rch = "I"; 3'd2: rch = "T"; default: rch = " ";
+                    endcase
+                    result_txt_rgb = 12'h0F0;
+                end else begin
+                    case (r_idx)
+                        3'd0: rch = "O"; 3'd1: rch = "U"; 3'd2: rch = "T"; default: rch = " ";
+                    endcase
+                    result_txt_rgb = 12'hF22;
+                end
+                rbits = font_row(rch, r_row);
+                if (rbits[4 - r_col])
+                    in_result_txt = 1'b1;
+            end
+        end
     end
 
     logic        in_sb;
@@ -1154,20 +1247,23 @@ module renderer (
         end
     end
 
-    logic        video_on_d, in_ball_d, in_trail_d, in_aim_d, in_zone_d;
-    logic        in_ui_cross_d, in_ui_text_d, in_sb_d;
-    logic [11:0] sb_rgb_d;
+    logic        video_on_d, in_ball_d, in_hit_ball_d, in_trail_d, in_aim_d, in_zone_d;
+    logic        in_ui_cross_d, in_ui_text_d, in_result_txt_d, in_sb_d;
+    logic [11:0] result_txt_rgb_d, sb_rgb_d;
 
     always_ff @(posedge clk_25m) begin
-        video_on_d    <= video_on;
-        in_ball_d     <= in_ball;
-        in_trail_d    <= in_trail_dot;
-        in_aim_d      <= in_aim_circle;
-        in_zone_d     <= in_zone;
-        in_ui_cross_d <= in_ui_cross;
-        in_ui_text_d  <= in_ui_text;
-        in_sb_d       <= in_sb;
-        sb_rgb_d      <= sb_rgb;
+        video_on_d       <= video_on;
+        in_ball_d        <= in_ball;
+        in_hit_ball_d    <= in_hit_ball;
+        in_trail_d       <= in_trail_dot;
+        in_aim_d         <= in_aim_circle;
+        in_zone_d        <= in_zone;
+        in_ui_cross_d    <= in_ui_cross;
+        in_ui_text_d     <= in_ui_text;
+        in_result_txt_d  <= in_result_txt;
+        result_txt_rgb_d <= result_txt_rgb;
+        in_sb_d          <= in_sb;
+        sb_rgb_d         <= sb_rgb;
     end
 
     always_comb begin
@@ -1175,7 +1271,9 @@ module renderer (
             {vgaRed, vgaGreen, vgaBlue} = 12'h000;
         end else if (in_sb_d) begin
             {vgaRed, vgaGreen, vgaBlue} = sb_rgb_d;
-        end else if (in_ball_d) begin
+        end else if (in_result_txt_d) begin
+            {vgaRed, vgaGreen, vgaBlue} = result_txt_rgb_d;
+        end else if (in_hit_ball_d || in_ball_d) begin
             {vgaRed, vgaGreen, vgaBlue} = 12'hFFF;
         end else if (in_trail_d) begin
             {vgaRed, vgaGreen, vgaBlue} = 12'hF00;

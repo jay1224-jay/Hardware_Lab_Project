@@ -628,15 +628,16 @@ module batter_collision #(
     input  logic [8:0]  bat_y,
     output logic        hit_pulse,
     output logic        miss_pulse,
-    output logic [1:0]  hit_direction
+    output logic [2:0]  hit_direction, // 0~4：5個方向（對應 OUT/HIT/OUT/HIT/OUT）
+    output logic [1:0]  hit_type       // 0:滾地, 1:平飛, 2:高飛
 );
 
     logic ball_hits_bat;
     logic miss_pending;
     logic pitch_resolved;
     logic [3:0] miss_frame_count;
-    localparam integer HITTABLE_WIDTH = (BAT_WIDTH * HITTABLE_PERCENT) / 100;
-    localparam integer HIT_PART_WIDTH = HITTABLE_WIDTH / 3;
+    localparam integer HITTABLE_WIDTH = (BAT_WIDTH * HITTABLE_PERCENT) / 100; // 90
+    localparam integer HIT_PART_WIDTH = HITTABLE_WIDTH / 5;                   // 18
 
     always_comb begin
         ball_hits_bat = (pitch_time_ms != 0) &&
@@ -648,22 +649,23 @@ module batter_collision #(
 
     always_ff @(posedge pclk) begin
         if (reset) begin
-            hit_pulse <= 1'b0;
-            miss_pulse <= 1'b0;
-            miss_pending <= 1'b0;
-            pitch_resolved <= 1'b0;
+            hit_pulse        <= 1'b0;
+            miss_pulse       <= 1'b0;
+            miss_pending     <= 1'b0;
+            pitch_resolved   <= 1'b0;
             miss_frame_count <= 4'd0;
-            hit_direction <= 2'd1;
+            hit_direction    <= 3'd2;
+            hit_type         <= 2'd1;
         end else begin
-            hit_pulse <= 1'b0;
+            hit_pulse  <= 1'b0;
             miss_pulse <= 1'b0;
 
             if (pitch_time_ms < 11'd100)
                 pitch_resolved <= 1'b0;
 
             if (scene2) begin
-                miss_pending <= 1'b0;
-                pitch_resolved <= 1'b0;
+                miss_pending     <= 1'b0;
+                pitch_resolved   <= 1'b0;
                 miss_frame_count <= 4'd0;
             end else begin
                 if (!pitch_resolved && !miss_pending) begin
@@ -671,31 +673,43 @@ module batter_collision #(
                         if (ball_hits_bat &&
                             (pitch_time_ms >= SWING_WINDOW_START_MS) &&
                             (pitch_time_ms <= SWING_WINDOW_END_MS)) begin
-                            hit_pulse <= 1'b1;
+                            hit_pulse      <= 1'b1;
                             pitch_resolved <= 1'b1;
+
                             if (ball_x < bat_x + HIT_PART_WIDTH)
-                                hit_direction <= 2'd0;
+                                hit_direction <= 3'd0; // 最左 (OUT)
                             else if (ball_x < bat_x + 2 * HIT_PART_WIDTH)
-                                hit_direction <= 2'd1;
+                                hit_direction <= 3'd1; // 中左 (HIT)
+                            else if (ball_x < bat_x + 3 * HIT_PART_WIDTH)
+                                hit_direction <= 3'd2; // 正中 (OUT)
+                            else if (ball_x < bat_x + 4 * HIT_PART_WIDTH)
+                                hit_direction <= 3'd3; // 中右 (HIT)
                             else
-                                hit_direction <= 2'd2;
+                                hit_direction <= 3'd4; // 最右 (OUT)
+
+                            if (pitch_time_ms < 11'd920)
+                                hit_type <= 2'd2; // 高飛球
+                            else if (pitch_time_ms <= 11'd1080)
+                                hit_type <= 2'd1; // 平飛球
+                            else
+                                hit_type <= 2'd0; // 滾地球
                         end else begin
-                            miss_pending <= 1'b1;
-                            pitch_resolved <= 1'b1;
+                            miss_pending     <= 1'b1;
+                            pitch_resolved   <= 1'b1;
                             miss_frame_count <= 4'd0;
                         end
                     end else if (pitch_time_ms > SWING_WINDOW_END_MS) begin
-                        miss_pending <= 1'b1;
-                        pitch_resolved <= 1'b1;
+                        miss_pending     <= 1'b1;
+                        pitch_resolved   <= 1'b1;
                         miss_frame_count <= 4'd0;
                     end
                 end
 
                 if (miss_pending && frame_end) begin
                     if (miss_frame_count == MISS_FRAMES - 1) begin
-                        miss_pulse <= 1'b1;
-                        miss_pending <= 1'b0;
-                        pitch_resolved <= 1'b1;
+                        miss_pulse       <= 1'b1;
+                        miss_pending     <= 1'b0;
+                        pitch_resolved   <= 1'b1;
                         miss_frame_count <= 4'd0;
                     end else begin
                         miss_frame_count <= miss_frame_count + 1'b1;
@@ -751,8 +765,6 @@ module trajectory_batter #(
     logic signed [18:0] progress_wide;
 
     always_comb begin
-        // 打者白框半寬 55px ≈ 投手端 29px 的 2 倍，故偏移量從 <<< 2 放大為 <<< 3 (乘以 8)
-        // X 軸保留負號鏡像，與投手端對向視角一致
         pitch_target_x = $signed(ZONE_CENTER_X) - (($signed({1'b0, cur_aim_x}) - 11'sd16) <<< 3);
         pitch_target_y = $signed(ZONE_CENTER_Y) + (($signed({1'b0, cur_aim_y}) - 11'sd16) <<< 3);
 
@@ -768,7 +780,6 @@ module trajectory_batter #(
                 pitch_break_y = 11'sd0;
             end
             PITCH_CURVE: begin
-                // 變化量等比放大 (>>>10 -> >>>9, >>>11 -> >>>10)
                 pitch_break_x = -(split_drop >>> 9);
                 pitch_break_y = -(split_drop >>> 10);
             end
@@ -910,10 +921,12 @@ module vga_render #(
     localparam integer ZONE_BORDER = 4;
     localparam integer BALL_RADIUS = 6;
     localparam integer BALL_HIT_START_Y = 390;
-    localparam integer BALL_FLIGHT_END_Y = 220;
-    localparam logic [1:0] HIT_LEFT = 2'd0;
-    localparam logic [1:0] HIT_STRAIGHT = 2'd1;
-    localparam logic [1:0] HIT_RIGHT = 2'd2;
+
+    localparam logic [2:0] HIT_FAR_LEFT  = 3'd0;
+    localparam logic [2:0] HIT_MID_LEFT  = 3'd1;
+    localparam logic [2:0] HIT_CENTER    = 3'd2;
+    localparam logic [2:0] HIT_MID_RIGHT = 3'd3;
+    localparam logic [2:0] HIT_FAR_RIGHT = 3'd4;
 
     logic [9:0] canvas_x;
     logic [8:0] canvas_y;
@@ -945,6 +958,7 @@ module vga_render #(
     logic [9:0] flight_start_x;
     logic [9:0] flight_start_y;
     logic [9:0] flight_end_x;
+    logic [9:0] flight_end_y;
     logic [9:0] flight_x_delta;
     logic signed [10:0] flight_y_delta;
     logic signed [10:0] flight_y_linear;
@@ -952,8 +966,10 @@ module vga_render #(
     logic [8:0] flight_curve_height;
     logic [9:0] flight_ball_x;
     logic [9:0] flight_ball_y;
-    logic [1:0] hit_direction;
-    logic [1:0] flight_direction;
+    logic [2:0] hit_direction;
+    logic [2:0] flight_direction;
+    logic [1:0] hit_type;
+    logic [1:0] flight_type;
     logic in_canvas;
     logic in_ball;
     logic in_hit_image;
@@ -963,6 +979,11 @@ module vga_render #(
     logic in_debug_aim_marker;
     logic in_debug_ball_red;
     logic in_debug_path_trace;
+    logic in_wall_zone;
+    logic [11:0] wall_zone_rgb;
+    logic in_result_text;
+    logic [11:0] result_text_rgb;
+    logic is_hit_result;
     logic in_sb;
     logic [11:0] sb_rgb;
     logic zone_border;
@@ -980,6 +1001,10 @@ module vga_render #(
     logic debug_aim_marker_q;
     logic debug_ball_red_q;
     logic debug_path_trace_q;
+    logic in_wall_zone_q;
+    logic [11:0] wall_zone_rgb_q;
+    logic in_result_text_q;
+    logic [11:0] result_text_rgb_q;
     logic in_sb_q;
     logic [11:0] sb_rgb_q;
     logic frame_end;
@@ -993,6 +1018,7 @@ module vga_render #(
 
     assign frame_end = valid && (h_cnt == CANVAS_W - 1) &&
                        (v_cnt == CANVAS_H - 1);
+    assign is_hit_result = (flight_direction == HIT_MID_LEFT) || (flight_direction == HIT_MID_RIGHT);
 
     function automatic logic [4:0] font_row(input logic [7:0] ch, input logic [2:0] row);
         case (ch)
@@ -1052,6 +1078,10 @@ module vga_render #(
                 0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b10001;
                 3: font_row=5'b11111; 4: font_row=5'b10001; 5: font_row=5'b10001;
                 6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "I": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b00100; 2: font_row=5'b00100;
+                3: font_row=5'b00100; 4: font_row=5'b00100; 5: font_row=5'b00100;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
             "M": case (row)
                 0: font_row=5'b10001; 1: font_row=5'b11011; 2: font_row=5'b10101;
                 3: font_row=5'b10101; 4: font_row=5'b10001; 5: font_row=5'b10001;
@@ -1064,6 +1094,14 @@ module vga_render #(
                 0: font_row=5'b01111; 1: font_row=5'b10000; 2: font_row=5'b10000;
                 3: font_row=5'b01110; 4: font_row=5'b00001; 5: font_row=5'b00001;
                 6: font_row=5'b11110; default: font_row=5'b00000; endcase
+            "T": case (row)
+                0: font_row=5'b11111; 1: font_row=5'b00100; 2: font_row=5'b00100;
+                3: font_row=5'b00100; 4: font_row=5'b00100; 5: font_row=5'b00100;
+                6: font_row=5'b00100; default: font_row=5'b00000; endcase
+            "U": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b10001; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
             "W": case (row)
                 0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b10001;
                 3: font_row=5'b10101; 4: font_row=5'b10101; 5: font_row=5'b11011;
@@ -1130,7 +1168,6 @@ module vga_render #(
              (canvas_y < ZONE_CENTER_Y - ZONE_SIZE / 2 + ZONE_BORDER) ||
              (canvas_y >= ZONE_CENTER_Y + ZONE_SIZE / 2 - ZONE_BORDER));
 
-        // 同步 debug_mode 黃色十字準心比例 (<<< 3)
         aim_marker_x = ZONE_CENTER_X - (($signed({1'b0, aim_x}) - 11'sd16) <<< 3);
         aim_marker_y = ZONE_CENTER_Y + (($signed({1'b0, aim_y}) - 11'sd16) <<< 3);
         in_debug_aim_marker = debug_mode && !scene2 && valid &&
@@ -1146,28 +1183,46 @@ module vga_render #(
         ball_curve_product = {8'd0, ball_progress} *
                              {8'd0, (8'd255 - ball_progress)};
         ball_shrink_product = {4'd0, ball_progress} * 4'd9;
+
         case (flight_direction)
-            HIT_LEFT: flight_end_x = 10'd120;
-            HIT_STRAIGHT: flight_end_x = 10'd320;
-            HIT_RIGHT: flight_end_x = 10'd520;
-            default: flight_end_x = 10'd320;
+            HIT_FAR_LEFT:  flight_end_x = 10'd64;
+            HIT_MID_LEFT:  flight_end_x = 10'd192;
+            HIT_CENTER:    flight_end_x = 10'd320;
+            HIT_MID_RIGHT: flight_end_x = 10'd448;
+            HIT_FAR_RIGHT: flight_end_x = 10'd576;
+            default:       flight_end_x = 10'd320;
         endcase
+
+        case (flight_type)
+            2'd0: begin // 滾地
+                flight_end_y        = 10'd300;
+                flight_curve_height = ball_curve_product[14:10];
+            end
+            2'd2: begin // 高飛
+                flight_end_y        = 10'd170;
+                flight_curve_height = ball_curve_product[14:6];
+            end
+            default: begin // 平飛
+                flight_end_y        = 10'd220;
+                flight_curve_height = ball_curve_product[14:7];
+            end
+        endcase
+
         if (flight_end_x >= flight_start_x)
             flight_x_delta = flight_end_x - flight_start_x;
         else
             flight_x_delta = flight_start_x - flight_end_x;
         flight_x_product = {10'd0, ball_progress} * {8'd0, flight_x_delta};
-        flight_y_delta = BALL_FLIGHT_END_Y - $signed({1'b0, flight_start_y});
+        flight_y_delta = $signed({1'b0, flight_end_y}) - $signed({1'b0, flight_start_y});
         flight_y_product =
             $signed({{9{flight_y_delta[10]}}, flight_y_delta}) *
             $signed({12'd0, ball_progress});
         flight_y_linear = $signed({1'b0, flight_start_y}) +
                           (flight_y_product >>> 8);
-        flight_curve_height = ball_curve_product[14:7];
         flight_y_value = flight_y_linear - $signed({2'd0, flight_curve_height});
         if (ball_progress == 8'hFF) begin
             flight_ball_x = flight_end_x;
-            flight_ball_y = BALL_FLIGHT_END_Y;
+            flight_ball_y = flight_end_y;
         end else begin
             if (flight_end_x >= flight_start_x)
                 flight_ball_x = flight_start_x + flight_x_product[17:8];
@@ -1262,6 +1317,87 @@ module vga_render #(
         end
     end
 
+    // 全壘打牆五格結果區 (Y: 165 ~ 235，每格寬 128 px)
+    always_comb begin
+        logic [2:0] zone_idx;
+        logic [9:0] zx, zy;
+        logic [2:0] c_idx, c_col, c_row;
+        logic [7:0] wch;
+        logic [4:0] wbits;
+        logic       is_hit_zone;
+
+        in_wall_zone  = 1'b0;
+        wall_zone_rgb = 12'h000;
+
+        if (scene2 && valid && canvas_y >= 9'd165 && canvas_y < 9'd235) begin
+            in_wall_zone = 1'b1;
+            zone_idx     = canvas_x / 10'd128; // 0~4
+            zx           = canvas_x % 10'd128;
+            zy           = canvas_y - 9'd165;
+            is_hit_zone  = (zone_idx == 3'd1) || (zone_idx == 3'd3);
+
+            if (zx < 10'd2 || zx >= 10'd126 || zy < 10'd2 || zy >= 10'd68) begin
+                wall_zone_rgb = 12'hFFF;
+            end else begin
+                wall_zone_rgb = is_hit_zone ? 12'h162 : 12'h811;
+            end
+
+            if (zx >= 10'd28 && zx < 10'd100 && zy >= 10'd21 && zy < 10'd49) begin
+                c_idx = (zx - 10'd28) / 10'd24;
+                c_col = ((zx - 10'd28) % 10'd24) >> 2;
+                c_row = (zy - 10'd21) >> 2;
+                if (c_col < 3'd5) begin
+                    if (is_hit_zone) begin
+                        case (c_idx)
+                            3'd0: wch = "H"; 3'd1: wch = "I"; 3'd2: wch = "T"; default: wch = " ";
+                        endcase
+                    end else begin
+                        case (c_idx)
+                            3'd0: wch = "O"; 3'd1: wch = "U"; 3'd2: wch = "T"; default: wch = " ";
+                        endcase
+                    end
+                    wbits = font_row(wch, c_row);
+                    if (wbits[4 - c_col]) wall_zone_rgb = 12'hFFF;
+                end
+            end
+        end
+    end
+
+    // 畫面中上方顯示 OUT / HIT（僅在 scene2 且擊出後顯示）
+    always_comb begin
+        logic [2:0] r_idx, r_col, r_row;
+        logic [7:0] rch;
+        logic [4:0] rbits;
+
+        in_result_text  = 1'b0;
+        result_text_rgb = 12'h000;
+
+        if (scene2 && valid &&
+            canvas_x >= 10'd284 && canvas_x < 10'd356 &&
+            canvas_y >= 9'd40   && canvas_y < 9'd68) begin
+            r_idx = (canvas_x - 10'd284) / 10'd24;
+            r_col = ((canvas_x - 10'd284) % 10'd24) >> 2;
+            r_row = (canvas_y - 9'd40) >> 2;
+            if (r_col < 3'd5) begin
+                if (is_hit_result) begin
+                    case (r_idx)
+                        3'd0: rch = "H"; 3'd1: rch = "I"; 3'd2: rch = "T"; default: rch = " ";
+                    endcase
+                    result_text_rgb = 12'h0F0;
+                end else begin
+                    case (r_idx)
+                        3'd0: rch = "O"; 3'd1: rch = "U"; 3'd2: rch = "T"; default: rch = " ";
+                    endcase
+                    result_text_rgb = 12'hF22;
+                end
+                rbits = font_row(rch, r_row);
+                if (rbits[4 - r_col])
+                    in_result_text = 1'b1;
+            end
+        end
+    end
+
+    // 右下角轉播風格計分板
     always_comb begin
         logic [9:0] sx, sy;
         logic [9:0] tx, ty;
@@ -1421,15 +1557,17 @@ module vga_render #(
 
     always_ff @(posedge pclk) begin
         if (reset) begin
-            ball_progress <= 8'd0;
-            flight_start_x <= ZONE_CENTER_X;
-            flight_start_y <= ZONE_CENTER_Y;
-            flight_direction <= HIT_STRAIGHT;
+            ball_progress    <= 8'd0;
+            flight_start_x   <= ZONE_CENTER_X;
+            flight_start_y   <= ZONE_CENTER_Y;
+            flight_direction <= HIT_CENTER;
+            flight_type      <= 2'd1;
         end else begin
             if (hit_pulse) begin
-                flight_start_x <= ball_center_x;
-                flight_start_y <= BALL_HIT_START_Y;
+                flight_start_x   <= ball_center_x;
+                flight_start_y   <= BALL_HIT_START_Y;
                 flight_direction <= hit_direction;
+                flight_type      <= hit_type;
             end
 
             if (scene2 && frame_end && (ball_progress != 8'hFF)) begin
@@ -1488,7 +1626,8 @@ module vga_render #(
         .bat_y(object_y),
         .hit_pulse(hit_pulse),
         .miss_pulse(miss_pulse),
-        .hit_direction(hit_direction)
+        .hit_direction(hit_direction),
+        .hit_type(hit_type)
     );
 
     always_ff @(posedge pclk) begin
@@ -1506,6 +1645,10 @@ module vga_render #(
             debug_aim_marker_q <= 1'b0;
             debug_ball_red_q <= 1'b0;
             debug_path_trace_q <= 1'b0;
+            in_wall_zone_q <= 1'b0;
+            wall_zone_rgb_q <= 12'h000;
+            in_result_text_q <= 1'b0;
+            result_text_rgb_q <= 12'h000;
             in_sb_q <= 1'b0;
             sb_rgb_q <= 12'h000;
         end else begin
@@ -1522,6 +1665,10 @@ module vga_render #(
             debug_aim_marker_q <= in_debug_aim_marker;
             debug_ball_red_q <= in_debug_ball_red;
             debug_path_trace_q <= in_debug_path_trace;
+            in_wall_zone_q <= in_wall_zone;
+            wall_zone_rgb_q <= wall_zone_rgb;
+            in_result_text_q <= in_result_text;
+            result_text_rgb_q <= result_text_rgb;
             in_sb_q <= in_sb;
             sb_rgb_q <= sb_rgb;
         end
@@ -1548,6 +1695,12 @@ module vga_render #(
             vga_r = hit_image_pixel[11:8];
             vga_g = hit_image_pixel[7:4];
             vga_b = hit_image_pixel[3:0];
+        end
+
+        if (in_wall_zone_q) begin
+            vga_r = wall_zone_rgb_q[11:8];
+            vga_g = wall_zone_rgb_q[7:4];
+            vga_b = wall_zone_rgb_q[3:0];
         end
 
         if (debug_path_trace_q) begin
@@ -1611,6 +1764,12 @@ module vga_render #(
             vga_r = 4'hF;
             vga_g = 4'hF;
             vga_b = 4'h0;
+        end
+
+        if (in_result_text_q) begin
+            vga_r = result_text_rgb_q[11:8];
+            vga_g = result_text_rgb_q[7:4];
+            vga_b = result_text_rgb_q[3:0];
         end
 
         if (in_sb_q) begin
