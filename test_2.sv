@@ -7,12 +7,18 @@ module batter #(
     input  logic        btnL,
     input  logic        btnR,
     input  logic [15:0] sw,
+    // 接收來自投手端的投球封包
     input  logic        pmod_valid_in,
     input  logic [5:0]  pmod_rx_data,
+    output logic        pmod_ack_out,
+    // 回傳打擊結果給投手端 (1:好球, 2:壞球, 3:打中)
+    output logic        pmod_fb_valid,
+    output logic [1:0]  pmod_fb_data,
+    input  logic        pmod_fb_ack_in,
+    // 搖桿與 VGA
     output logic        JSTK_MOSI,
     output logic        JSTK_SCLK,
     output logic        JSTK_CS,
-    output logic        pmod_ack_out,
     output logic        hsync,
     output logic        vsync,
     output logic [3:0]  vgaRed,
@@ -86,6 +92,17 @@ module batter #(
     logic       debug_switch_sync;
     logic       frame_debug_mode;
 
+    // 雙向回傳訊號 (25MHz -> 100MHz)
+    logic       fb_tx_start;
+    logic [5:0] fb_tx_data;
+    logic       fb_tx_busy;
+    logic [5:0] fb_tx_data_full;
+    logic [1:0] fb_result_pclk;
+    logic       fb_toggle_pclk;
+    logic       fb_toggle_meta, fb_toggle_sync, fb_toggle_seen;
+
+    assign pmod_fb_data = fb_tx_data_full[1:0];
+
     // 右下角計分板狀態：初始 0:0、2 出局、滿壘、0 好球、0 壞球
     logic [3:0] away_score;
     logic [3:0] home_score;
@@ -96,7 +113,6 @@ module batter #(
     logic       swung_this_pitch;
     logic       is_strike_zone;
 
-    // 好球帶判斷（以進壘落點 aim_x, aim_y 與 <<< 2 位移計算）
     always_comb begin
         is_strike_zone = (source_aim_x >= 5'd3) && (source_aim_x <= 5'd29) &&
                          (source_aim_y >= 5'd3) && (source_aim_y <= 5'd29);
@@ -113,31 +129,67 @@ module batter #(
     handshake #(
         .WIDTH(6)
     ) batter_handshake (
-        .clk(clk),
-        .rst(rst),
-        .tx_start(1'b0),
-        .tx_data(6'd0),
-        .tx_busy(),
-        .pmod_valid(),
-        .pmod_tx_data(),
-        .pmod_ack_in(1'b0),
-        .rx_start(link_rx_start),
-        .rx_data(link_rx_data),
+        .clk          (clk),
+        .rst          (rst),
+        .tx_start     (fb_tx_start),
+        .tx_data      (fb_tx_data),
+        .tx_busy      (fb_tx_busy),
+        .pmod_valid   (pmod_fb_valid),
+        .pmod_tx_data (fb_tx_data_full),
+        .pmod_ack_in  (pmod_fb_ack_in),
+        .rx_start     (link_rx_start),
+        .rx_data      (link_rx_data),
         .pmod_valid_in(pmod_valid_in),
-        .pmod_rx_data(pmod_rx_data),
-        .pmod_ack_out(pmod_ack_out)
+        .pmod_rx_data (pmod_rx_data),
+        .pmod_ack_out (pmod_ack_out)
     );
 
+    // 100MHz：接收投手端資料
     always_ff @(posedge clk) begin
         if (rst) begin
-            link_packet_clk <= 6'd0;
+            link_packet_clk    <= 6'd0;
             link_packet_toggle <= 1'b0;
         end else if (link_rx_start) begin
-            link_packet_clk <= link_rx_data;
+            link_packet_clk    <= link_rx_data;
             link_packet_toggle <= ~link_packet_toggle;
         end
     end
 
+    // 25MHz：打擊結果寫入回傳暫存並翻轉 toggle
+    always_ff @(posedge pclk) begin
+        if (rst) begin
+            fb_result_pclk <= 2'd0;
+            fb_toggle_pclk <= 1'b0;
+        end else if (renderer_hit) begin
+            fb_result_pclk <= 2'd3; // 打中
+            fb_toggle_pclk <= ~fb_toggle_pclk;
+        end else if (renderer_miss) begin
+            fb_result_pclk <= (swung_this_pitch || is_strike_zone) ? 2'd1 : 2'd2; // 1:好球 2:壞球
+            fb_toggle_pclk <= ~fb_toggle_pclk;
+        end
+    end
+
+    // 100MHz：偵測 toggle 變化後觸發 handshake 回傳
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            fb_toggle_meta <= 1'b0;
+            fb_toggle_sync <= 1'b0;
+            fb_toggle_seen <= 1'b0;
+            fb_tx_start    <= 1'b0;
+            fb_tx_data     <= 6'd0;
+        end else begin
+            fb_tx_start    <= 1'b0;
+            fb_toggle_meta <= fb_toggle_pclk;
+            fb_toggle_sync <= fb_toggle_meta;
+            if ((fb_toggle_sync != fb_toggle_seen) && !fb_tx_busy) begin
+                fb_toggle_seen <= fb_toggle_sync;
+                fb_tx_data     <= {4'd0, fb_result_pclk};
+                fb_tx_start    <= 1'b1;
+            end
+        end
+    end
+
+    // 25MHz：雙人模式主控邏輯（只有收到投手端 3 筆封包才會投球）
     always_ff @(posedge pclk) begin
         if (rst) begin
             packet_toggle_meta     <= 1'b0;
@@ -151,7 +203,6 @@ module batter #(
             packet_active          <= 1'b0;
             live_pitch_start       <= 1'b0;
 
-            // 初始狀態：0:0、2 出局、滿壘、0 好 0 壞
             away_score             <= 4'd0;
             home_score             <= 4'd0;
             sb_balls               <= 2'd0;
@@ -167,7 +218,6 @@ module batter #(
             if (btn_deb_one && !scene2_active && bat_hollow)
                 swung_this_pitch <= 1'b1;
 
-            // 只有收到投手端傳來的 3 筆資料（球種、aim_x、aim_y）才會開始投球
             if (packet_event) begin
                 packet_toggle_seen <= packet_toggle_sync;
                 case (rx_field)
@@ -190,7 +240,6 @@ module batter #(
                 endcase
             end
 
-            // 沒打到：立刻清零時間、計算好壞球，停住等待投手端下一球
             if (renderer_miss) begin
                 packet_active          <= 1'b0;
                 received_pitch_time_ms <= 11'd0;
@@ -217,7 +266,6 @@ module batter #(
                 end
                 swung_this_pitch <= 1'b0;
             end else if (renderer_hit) begin
-                // 打中：立刻清零時間、重置好壞球數，等待投手端下一球
                 packet_active          <= 1'b0;
                 received_pitch_time_ms <= 11'd0;
                 sb_balls               <= 2'd0;
@@ -367,7 +415,6 @@ module batter #(
         end
     endgenerate
 
-    // Basys3 clock = 100 MHz. n=2 makes clk_div toggle at 25 MHz.
     clock_divider #(.n(2)) pixel_clock (
         .clk(clk),
         .clk_div(pclk)
@@ -463,7 +510,7 @@ module batter #(
                 bat_hollow    <= 1'b1;
             end else begin
                 if (live_pitch_start) begin
-                    scene2_active <= 1'b0; // 收到投手新球自動退出飛行畫面
+                    scene2_active <= 1'b0;
                     bat_hollow    <= 1'b1;
                 end
                 if (btn_deb_one && !scene2_active && bat_hollow)
@@ -474,7 +521,6 @@ module batter #(
                     bat_hollow <= 1'b1;
             end
 
-            // Sample the position during vertical blank for the next frame.
             if (vsync && !vsync_d) begin
                 frame_x <= image_x_sync;
                 frame_y <= image_y_sync;
@@ -537,7 +583,6 @@ module batter #(
         .vga_b(vgaBlue)
     );
 
-    // Bits are up, left, right, down; diagonals light both relevant LEDs.
     always_comb begin
         LED[0]     = image_y_sync < 8'd121;
         LED[1]     = image_x_sync < 9'd112;
@@ -557,5 +602,1016 @@ module batter #(
         rst,
         clk
     );
+
+endmodule
+
+module batter_collision #(
+    parameter integer BAT_WIDTH = 150,
+    parameter integer BAT_HEIGHT = 15,
+    parameter integer HITTABLE_PERCENT = 60,
+    parameter integer SWING_WINDOW_START_MS = 750,
+    parameter integer SWING_WINDOW_END_MS = 1250,
+    parameter integer MISS_FRAMES = 12
+) (
+    input  logic        pclk,
+    input  logic        reset,
+    input  logic        swing_pulse,
+    input  logic        scene2,
+    input  logic        frame_end,
+    input  logic [9:0]  ball_x,
+    input  logic [9:0]  ball_y,
+    input  logic [4:0]  ball_radius,
+    input  logic [10:0] pitch_time_ms,
+    input  logic [9:0]  bat_x,
+    input  logic [8:0]  bat_y,
+    output logic        hit_pulse,
+    output logic        miss_pulse,
+    output logic [1:0]  hit_direction
+);
+
+    logic ball_hits_bat;
+    logic miss_pending;
+    logic pitch_resolved;
+    logic [3:0] miss_frame_count;
+    localparam integer HITTABLE_WIDTH = (BAT_WIDTH * HITTABLE_PERCENT) / 100;
+    localparam integer HIT_PART_WIDTH = HITTABLE_WIDTH / 3;
+
+    always_comb begin
+        ball_hits_bat = (pitch_time_ms != 0) &&
+                        (ball_x + ball_radius >= bat_x) &&
+                        (ball_x <= bat_x + HITTABLE_WIDTH + ball_radius) &&
+                        (ball_y + ball_radius >= bat_y) &&
+                        (ball_y <= bat_y + BAT_HEIGHT + ball_radius);
+    end
+
+    always_ff @(posedge pclk) begin
+        if (reset) begin
+            hit_pulse <= 1'b0;
+            miss_pulse <= 1'b0;
+            miss_pending <= 1'b0;
+            pitch_resolved <= 1'b0;
+            miss_frame_count <= 4'd0;
+            hit_direction <= 2'd1;
+        end else begin
+            hit_pulse <= 1'b0;
+            miss_pulse <= 1'b0;
+
+            if (pitch_time_ms < 11'd100)
+                pitch_resolved <= 1'b0;
+
+            if (scene2) begin
+                miss_pending <= 1'b0;
+                pitch_resolved <= 1'b0;
+                miss_frame_count <= 4'd0;
+            end else begin
+                if (!pitch_resolved && !miss_pending) begin
+                    if (swing_pulse) begin
+                        if (ball_hits_bat &&
+                            (pitch_time_ms >= SWING_WINDOW_START_MS) &&
+                            (pitch_time_ms <= SWING_WINDOW_END_MS)) begin
+                            hit_pulse <= 1'b1;
+                            pitch_resolved <= 1'b1;
+                            if (ball_x < bat_x + HIT_PART_WIDTH)
+                                hit_direction <= 2'd0;
+                            else if (ball_x < bat_x + 2 * HIT_PART_WIDTH)
+                                hit_direction <= 2'd1;
+                            else
+                                hit_direction <= 2'd2;
+                        end else begin
+                            miss_pending <= 1'b1;
+                            pitch_resolved <= 1'b1;
+                            miss_frame_count <= 4'd0;
+                        end
+                    end else if (pitch_time_ms > SWING_WINDOW_END_MS) begin
+                        miss_pending <= 1'b1;
+                        pitch_resolved <= 1'b1;
+                        miss_frame_count <= 4'd0;
+                    end
+                end
+
+                if (miss_pending && frame_end) begin
+                    if (miss_frame_count == MISS_FRAMES - 1) begin
+                        miss_pulse <= 1'b1;
+                        miss_pending <= 1'b0;
+                        pitch_resolved <= 1'b1;
+                        miss_frame_count <= 4'd0;
+                    end else begin
+                        miss_frame_count <= miss_frame_count + 1'b1;
+                    end
+                end
+            end
+        end
+    end
+
+endmodule
+
+module trajectory_batter #(
+    parameter integer ZONE_CENTER_X       = 314,
+    parameter integer ZONE_CENTER_Y       = 255,
+    parameter integer PITCH_START_X       = 300,
+    parameter integer PITCH_START_Y       = 152,
+    parameter integer PITCH_DELAY_FRAMES  = 180,
+    parameter integer PITCH_TRAVEL_FRAMES = 64
+) (
+    input  logic               clk,
+    input  logic               rst,
+    input  logic               frame_tick,
+    input  logic               pitch_start,
+    input  logic               pitch_reset,
+
+    input  logic [1:0]         pitch_type,
+    input  logic [4:0]         aim_x,
+    input  logic [4:0]         aim_y,
+
+    output logic signed [10:0] ball_x,
+    output logic signed [10:0] ball_y,
+    output logic [4:0]         ball_r,
+    output logic               pitch_active,
+    output logic               pitch_done
+);
+
+    localparam logic [1:0] PITCH_4SEAM  = 2'd0;
+    localparam logic [1:0] PITCH_CURVE  = 2'd1;
+    localparam logic [1:0] PITCH_SPLIT  = 2'd2;
+    localparam logic [1:0] PITCH_SINKER = 2'd3;
+
+    logic [7:0]  delay_cnt;
+    logic [6:0]  pitch_progress;
+    logic        waiting_delay;
+    logic [1:0]  cur_pitch_type;
+    logic [4:0]  cur_aim_x, cur_aim_y;
+
+    logic signed [10:0] pitch_target_x, pitch_target_y;
+    logic signed [23:0] split_drop;
+    logic signed [10:0] pitch_break_x, pitch_break_y;
+    logic signed [18:0] pitch_dx, pitch_dy;
+    logic signed [18:0] pitch_delta_x, pitch_delta_y;
+    logic signed [18:0] progress_wide;
+
+    always_comb begin
+        pitch_target_x = $signed(ZONE_CENTER_X) - (($signed({1'b0, cur_aim_x}) - 11'sd16) <<< 2);
+        pitch_target_y = $signed(ZONE_CENTER_Y) + (($signed({1'b0, cur_aim_y}) - 11'sd16) <<< 2);
+
+        split_drop = $signed({1'b0, pitch_progress}) *
+                     $signed({1'b0, pitch_progress}) *
+                     $signed(7'd64 - pitch_progress);
+
+        pitch_break_x = 11'sd0;
+        pitch_break_y = 11'sd0;
+        case (cur_pitch_type)
+            PITCH_4SEAM: begin
+                pitch_break_x = 11'sd0;
+                pitch_break_y = 11'sd0;
+            end
+            PITCH_CURVE: begin
+                pitch_break_x = -(split_drop >>> 10);
+                pitch_break_y = -(split_drop >>> 11);
+            end
+            PITCH_SPLIT: begin
+                pitch_break_x = 11'sd0;
+                pitch_break_y = -(split_drop >>> 10);
+            end
+            PITCH_SINKER: begin
+                pitch_break_x =  (split_drop >>> 10);
+                pitch_break_y = -(split_drop >>> 11);
+            end
+            default: begin
+                pitch_break_x = 11'sd0;
+                pitch_break_y = 11'sd0;
+            end
+        endcase
+
+        pitch_delta_x = pitch_target_x - $signed(PITCH_START_X);
+        pitch_delta_y = pitch_target_y - $signed(PITCH_START_Y);
+        progress_wide = $signed({12'd0, pitch_progress});
+        pitch_dx = (pitch_delta_x * progress_wide) >>> 6;
+        pitch_dy = (pitch_delta_y * progress_wide) >>> 6;
+    end
+
+    always_ff @(posedge clk) begin
+        if (rst || pitch_reset) begin
+            delay_cnt      <= 8'd0;
+            pitch_progress <= 7'd0;
+            waiting_delay  <= 1'b0;
+            pitch_active   <= 1'b0;
+            pitch_done     <= 1'b0;
+            cur_pitch_type <= PITCH_4SEAM;
+            cur_aim_x      <= 5'd16;
+            cur_aim_y      <= 5'd16;
+            ball_x         <= $signed(PITCH_START_X);
+            ball_y         <= $signed(PITCH_START_Y);
+            ball_r         <= 5'd6;
+        end else begin
+            pitch_done <= 1'b0;
+
+            if (pitch_start && !waiting_delay && !pitch_active) begin
+                cur_pitch_type <= pitch_type;
+                cur_aim_x      <= aim_x;
+                cur_aim_y      <= aim_y;
+                delay_cnt      <= 8'd0;
+                pitch_progress <= 7'd0;
+                ball_x         <= $signed(PITCH_START_X);
+                ball_y         <= $signed(PITCH_START_Y);
+                ball_r         <= 5'd6;
+
+                if (PITCH_DELAY_FRAMES > 0) begin
+                    waiting_delay <= 1'b1;
+                    pitch_active  <= 1'b0;
+                end else begin
+                    waiting_delay <= 1'b0;
+                    pitch_active  <= 1'b1;
+                end
+            end else if (frame_tick) begin
+                if (waiting_delay) begin
+                    if (delay_cnt < PITCH_DELAY_FRAMES - 1) begin
+                        delay_cnt <= delay_cnt + 8'd1;
+                    end else begin
+                        waiting_delay  <= 1'b0;
+                        pitch_active   <= 1'b1;
+                        pitch_progress <= 7'd1;
+                    end
+                end else if (pitch_active) begin
+                    if (pitch_progress < PITCH_TRAVEL_FRAMES) begin
+                        pitch_progress <= pitch_progress + 7'd1;
+                        ball_x         <= $signed(PITCH_START_X) + pitch_dx[10:0] + pitch_break_x;
+                        ball_y         <= $signed(PITCH_START_Y) + pitch_dy[10:0] + pitch_break_y;
+                        ball_r         <= 5'd6 + (pitch_progress >> 3);
+                    end else begin
+                        ball_x       <= pitch_target_x;
+                        ball_y       <= pitch_target_y;
+                        ball_r       <= 5'd14;
+                        pitch_active <= 1'b0;
+                        pitch_done   <= 1'b1;
+                    end
+                end
+            end
+        end
+    end
+
+endmodule
+
+module vga_render #(
+    parameter logic [191:0] BAT_UI_PALETTE = {
+        12'h001, 12'h012, 12'h112, 12'h131,
+        12'h132, 12'h134, 12'h142, 12'h333,
+        12'h853, 12'hA64, 12'h784, 12'hB74,
+        12'hC75, 12'h794, 12'h9A6, 12'hEED
+    }
+) (
+    input  logic        pclk,
+    input  logic        reset,
+    input  logic        valid,
+    input  logic [9:0]  h_cnt,
+    input  logic [9:0]  v_cnt,
+    input  logic [9:0]  ball_x,
+    input  logic [9:0]  ball_y,
+    input  logic [10:0] pitch_time_ms,
+    input  logic [8:0]  image_x,
+    input  logic [7:0]  image_y,
+    input  logic [4:0]  aim_x,
+    input  logic [4:0]  aim_y,
+    input  logic        scene2,
+    input  logic        debug_mode,
+    input  logic        swing_pulse,
+    input  logic        bat_hollow,
+
+    input  logic [3:0]  away_score,
+    input  logic [3:0]  home_score,
+    input  logic [1:0]  balls,
+    input  logic [1:0]  strikes,
+    input  logic [1:0]  outs,
+    input  logic [2:0]  bases,
+
+    output logic        hit_pulse,
+    output logic        miss_pulse,
+    output logic [3:0]  vga_r,
+    output logic [3:0]  vga_g,
+    output logic [3:0]  vga_b
+);
+
+    localparam integer CANVAS_W = 640;
+    localparam integer CANVAS_H = 480;
+    localparam integer HIT_IMAGE_W = 200;
+    localparam integer HIT_IMAGE_H = 150;
+    localparam integer IMAGE_W = 150;
+    localparam integer BAT_BITMAP_H = 15;
+    localparam integer IMAGE_H = (BAT_BITMAP_H * 5 + 3) / 4;
+    localparam integer HITTABLE_PERCENT = 60;
+    localparam integer HITTABLE_WIDTH = (IMAGE_W * HITTABLE_PERCENT) / 100;
+    localparam integer DEBUG_TRACE_POINTS = 17;
+    localparam integer ZONE_CENTER_X = 314;
+    localparam integer ZONE_CENTER_Y = 255;
+    localparam integer ZONE_SIZE = 110;
+    localparam integer ZONE_BORDER = 4;
+    localparam integer BALL_RADIUS = 6;
+    localparam integer BALL_HIT_START_Y = 390;
+    localparam integer BALL_FLIGHT_END_Y = 220;
+    localparam logic [1:0] HIT_LEFT = 2'd0;
+    localparam logic [1:0] HIT_STRAIGHT = 2'd1;
+    localparam logic [1:0] HIT_RIGHT = 2'd2;
+
+    logic [9:0] canvas_x;
+    logic [8:0] canvas_y;
+    logic [9:0] object_x;
+    logic [8:0] object_y;
+    logic [11:0] bat_addr;
+    logic [11:0] bat_pixel;
+    logic [14:0] hit_image_addr;
+    logic [11:0] hit_image_pixel;
+    logic [18:0] background_addr;
+    logic [3:0] background_index;
+    logic [11:0] background_color;
+    logic [9:0] ball_dx;
+    logic [9:0] ball_dy;
+    logic [9:0] ball_center_x;
+    logic [9:0] ball_center_y;
+    logic [4:0] ball_radius;
+    logic [7:0] ball_progress = 8'd0;
+    logic [20:0] ball_distance_squared;
+    logic [9:0] ball_radius_squared;
+    logic [9:0] debug_marker_inner_radius;
+    logic [9:0] debug_marker_outer_radius;
+    logic [9:0] aim_marker_x;
+    logic [8:0] aim_marker_y;
+    logic [17:0] flight_x_product;
+    logic signed [19:0] flight_y_product;
+    logic [11:0] ball_shrink_product;
+    logic [15:0] ball_curve_product;
+    logic [9:0] flight_start_x;
+    logic [9:0] flight_start_y;
+    logic [9:0] flight_end_x;
+    logic [9:0] flight_x_delta;
+    logic signed [10:0] flight_y_delta;
+    logic signed [10:0] flight_y_linear;
+    logic signed [10:0] flight_y_value;
+    logic [8:0] flight_curve_height;
+    logic [9:0] flight_ball_x;
+    logic [9:0] flight_ball_y;
+    logic [1:0] hit_direction;
+    logic [1:0] flight_direction;
+    logic in_canvas;
+    logic in_ball;
+    logic in_hit_image;
+    logic in_debug_hittable_region;
+    logic in_debug_hittable_outline;
+    logic in_debug_ball_marker;
+    logic in_debug_aim_marker;
+    logic in_debug_ball_red;
+    logic in_debug_path_trace;
+    logic in_sb;
+    logic [11:0] sb_rgb;
+    logic zone_border;
+    logic in_object;
+    logic background_valid_q;
+    logic hit_image_q;
+    logic zone_border_q;
+    logic in_ball_q;
+    logic in_object_q;
+    logic bat_hollow_q;
+    logic debug_mode_q;
+    logic debug_hittable_q;
+    logic debug_hittable_outline_q;
+    logic debug_ball_marker_q;
+    logic debug_aim_marker_q;
+    logic debug_ball_red_q;
+    logic debug_path_trace_q;
+    logic in_sb_q;
+    logic [11:0] sb_rgb_q;
+    logic frame_end;
+    logic [9:0] trace_dx, trace_dy;
+    logic [4:0] trajectory_trace_count;
+    logic trajectory_trace_complete;
+    logic [9:0] trajectory_trace_x [0:DEBUG_TRACE_POINTS-1];
+    logic [9:0] trajectory_trace_y [0:DEBUG_TRACE_POINTS-1];
+    integer trace_pixel_index;
+    integer trace_store_index;
+
+    assign frame_end = valid && (h_cnt == CANVAS_W - 1) &&
+                       (v_cnt == CANVAS_H - 1);
+
+    function automatic logic [4:0] font_row(input logic [7:0] ch, input logic [2:0] row);
+        case (ch)
+            "0": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10011;
+                3: font_row=5'b10101; 4: font_row=5'b11001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "1": case (row)
+                0: font_row=5'b00100; 1: font_row=5'b01100; 2: font_row=5'b00100;
+                3: font_row=5'b00100; 4: font_row=5'b00100; 5: font_row=5'b00100;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "2": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b00001;
+                3: font_row=5'b00110; 4: font_row=5'b01000; 5: font_row=5'b10000;
+                6: font_row=5'b11111; default: font_row=5'b00000; endcase
+            "3": case (row)
+                0: font_row=5'b11110; 1: font_row=5'b00001; 2: font_row=5'b00001;
+                3: font_row=5'b01110; 4: font_row=5'b00001; 5: font_row=5'b00001;
+                6: font_row=5'b11110; default: font_row=5'b00000; endcase
+            "4": case (row)
+                0: font_row=5'b00010; 1: font_row=5'b00110; 2: font_row=5'b01010;
+                3: font_row=5'b10010; 4: font_row=5'b11111; 5: font_row=5'b00010;
+                6: font_row=5'b00010; default: font_row=5'b00000; endcase
+            "5": case (row)
+                0: font_row=5'b11111; 1: font_row=5'b10000; 2: font_row=5'b11110;
+                3: font_row=5'b00001; 4: font_row=5'b00001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "6": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10000; 2: font_row=5'b11110;
+                3: font_row=5'b10001; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "7": case (row)
+                0: font_row=5'b11111; 1: font_row=5'b00001; 2: font_row=5'b00010;
+                3: font_row=5'b00100; 4: font_row=5'b01000; 5: font_row=5'b01000;
+                6: font_row=5'b01000; default: font_row=5'b00000; endcase
+            "8": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b01110; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "9": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b01111; 4: font_row=5'b00001; 5: font_row=5'b00001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "A": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b11111; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "B": case (row)
+                0: font_row=5'b11110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b11110; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b11110; default: font_row=5'b00000; endcase
+            "E": case (row)
+                0: font_row=5'b11111; 1: font_row=5'b10000; 2: font_row=5'b10000;
+                3: font_row=5'b11110; 4: font_row=5'b10000; 5: font_row=5'b10000;
+                6: font_row=5'b11111; default: font_row=5'b00000; endcase
+            "H": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b11111; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "M": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b11011; 2: font_row=5'b10101;
+                3: font_row=5'b10101; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "O": case (row)
+                0: font_row=5'b01110; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b10001; 4: font_row=5'b10001; 5: font_row=5'b10001;
+                6: font_row=5'b01110; default: font_row=5'b00000; endcase
+            "S": case (row)
+                0: font_row=5'b01111; 1: font_row=5'b10000; 2: font_row=5'b10000;
+                3: font_row=5'b01110; 4: font_row=5'b00001; 5: font_row=5'b00001;
+                6: font_row=5'b11110; default: font_row=5'b00000; endcase
+            "W": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b10001;
+                3: font_row=5'b10101; 4: font_row=5'b10101; 5: font_row=5'b11011;
+                6: font_row=5'b10001; default: font_row=5'b00000; endcase
+            "Y": case (row)
+                0: font_row=5'b10001; 1: font_row=5'b10001; 2: font_row=5'b01010;
+                3: font_row=5'b00100; 4: font_row=5'b00100; 5: font_row=5'b00100;
+                6: font_row=5'b00100; default: font_row=5'b00000; endcase
+            default: font_row = 5'b00000;
+        endcase
+    endfunction
+
+    blk_mem_bat_ui batter_background (
+        .clka(pclk),
+        .wea(1'b0),
+        .addra(background_addr),
+        .dina(4'd0),
+        .douta(background_index)
+    );
+
+    blk_mem_bat batter_image (
+        .clka(pclk),
+        .wea(1'b0),
+        .addra(bat_addr),
+        .dina(12'h000),
+        .douta(bat_pixel)
+    );
+
+    blk_mem_bat_hit hit_background (
+        .clka(pclk),
+        .wea(1'b0),
+        .addra(hit_image_addr),
+        .dina(12'h000),
+        .douta(hit_image_pixel)
+    );
+
+    always_comb begin
+        canvas_x = h_cnt;
+        canvas_y = v_cnt[8:0];
+        in_canvas = (canvas_x < CANVAS_W) && (canvas_y < CANVAS_H);
+        object_x = {image_x, 1'b0};
+        object_y = {image_y, 1'b0};
+        background_addr = (canvas_y * 19'd640) + canvas_x;
+
+        in_hit_image = scene2 && valid && in_canvas;
+        hit_image_addr = 15'd0;
+        if (in_hit_image)
+            hit_image_addr = ((canvas_y * HIT_IMAGE_H) / CANVAS_H) * HIT_IMAGE_W +
+                             ((canvas_x * HIT_IMAGE_W) / CANVAS_W);
+
+        bat_addr = 12'd0;
+        if ((canvas_x >= object_x) && (canvas_x < object_x + IMAGE_W) &&
+            (canvas_y >= object_y) && (canvas_y < object_y + IMAGE_H))
+            bat_addr = (((canvas_y - object_y) * BAT_BITMAP_H) / IMAGE_H) * IMAGE_W +
+                       (IMAGE_W - 1 - canvas_x + object_x);
+
+        zone_border =
+            (canvas_x >= ZONE_CENTER_X - ZONE_SIZE / 2) &&
+            (canvas_x < ZONE_CENTER_X + ZONE_SIZE / 2) &&
+            (canvas_y >= ZONE_CENTER_Y - ZONE_SIZE / 2) &&
+            (canvas_y < ZONE_CENTER_Y + ZONE_SIZE / 2) &&
+            ((canvas_x < ZONE_CENTER_X - ZONE_SIZE / 2 + ZONE_BORDER) ||
+             (canvas_x >= ZONE_CENTER_X + ZONE_SIZE / 2 - ZONE_BORDER) ||
+             (canvas_y < ZONE_CENTER_Y - ZONE_SIZE / 2 + ZONE_BORDER) ||
+             (canvas_y >= ZONE_CENTER_Y + ZONE_SIZE / 2 - ZONE_BORDER));
+
+        aim_marker_x = ZONE_CENTER_X - (($signed({1'b0, aim_x}) - 11'sd16) <<< 2);
+        aim_marker_y = ZONE_CENTER_Y + (($signed({1'b0, aim_y}) - 11'sd16) <<< 2);
+        in_debug_aim_marker = debug_mode && !scene2 && valid &&
+                              (canvas_x >= aim_marker_x - 10'd4) &&
+                              (canvas_x <= aim_marker_x + 10'd4) &&
+                              (canvas_y >= aim_marker_y - 9'd4) &&
+                              (canvas_y <= aim_marker_y + 9'd4) &&
+                              (((canvas_x >= aim_marker_x - 10'd1) &&
+                                (canvas_x <= aim_marker_x + 10'd1)) ||
+                               ((canvas_y >= aim_marker_y - 9'd1) &&
+                                (canvas_y <= aim_marker_y + 9'd1)));
+
+        ball_curve_product = {8'd0, ball_progress} *
+                             {8'd0, (8'd255 - ball_progress)};
+        ball_shrink_product = {4'd0, ball_progress} * 4'd9;
+        case (flight_direction)
+            HIT_LEFT: flight_end_x = 10'd120;
+            HIT_STRAIGHT: flight_end_x = 10'd320;
+            HIT_RIGHT: flight_end_x = 10'd520;
+            default: flight_end_x = 10'd320;
+        endcase
+        if (flight_end_x >= flight_start_x)
+            flight_x_delta = flight_end_x - flight_start_x;
+        else
+            flight_x_delta = flight_start_x - flight_end_x;
+        flight_x_product = {10'd0, ball_progress} * {8'd0, flight_x_delta};
+        flight_y_delta = BALL_FLIGHT_END_Y - $signed({1'b0, flight_start_y});
+        flight_y_product =
+            $signed({{9{flight_y_delta[10]}}, flight_y_delta}) *
+            $signed({12'd0, ball_progress});
+        flight_y_linear = $signed({1'b0, flight_start_y}) +
+                          (flight_y_product >>> 8);
+        flight_curve_height = ball_curve_product[14:7];
+        flight_y_value = flight_y_linear - $signed({2'd0, flight_curve_height});
+        if (ball_progress == 8'hFF) begin
+            flight_ball_x = flight_end_x;
+            flight_ball_y = BALL_FLIGHT_END_Y;
+        end else begin
+            if (flight_end_x >= flight_start_x)
+                flight_ball_x = flight_start_x + flight_x_product[17:8];
+            else
+                flight_ball_x = flight_start_x - flight_x_product[17:8];
+            flight_ball_y = flight_y_value[9:0];
+        end
+        ball_center_x = scene2 ? flight_ball_x : ball_x;
+        ball_center_y = scene2 ? flight_ball_y : ball_y;
+
+        if (scene2) begin
+            ball_radius = 5'd14 - ball_shrink_product[11:8];
+        end else begin
+            ball_radius = BALL_RADIUS;
+            if (pitch_time_ms >= 11'd1000)
+                ball_radius = 5'd14;
+            else if (pitch_time_ms >= 11'd875)
+                ball_radius = 5'd13;
+            else if (pitch_time_ms >= 11'd750)
+                ball_radius = 5'd12;
+            else if (pitch_time_ms >= 11'd625)
+                ball_radius = 5'd11;
+            else if (pitch_time_ms >= 11'd500)
+                ball_radius = 5'd10;
+            else if (pitch_time_ms >= 11'd375)
+                ball_radius = 5'd9;
+            else if (pitch_time_ms >= 11'd250)
+                ball_radius = 5'd8;
+            else if (pitch_time_ms >= 11'd125)
+                ball_radius = 5'd7;
+        end
+
+        ball_dx = (canvas_x >= ball_center_x) ?
+                  canvas_x - ball_center_x : ball_center_x - canvas_x;
+        ball_dy = (canvas_y >= ball_center_y) ?
+                  canvas_y - ball_center_y : ball_center_y - canvas_y;
+        ball_distance_squared =
+            ({11'd0, ball_dx} * {11'd0, ball_dx}) +
+            ({11'd0, ball_dy} * {11'd0, ball_dy});
+        ball_radius_squared = {5'd0, ball_radius} * {5'd0, ball_radius};
+
+        in_ball = valid && (scene2 || (pitch_time_ms != 0)) &&
+                  (ball_distance_squared <= {11'd0, ball_radius_squared});
+        in_object = (canvas_x >= object_x) &&
+                    (canvas_x < object_x + IMAGE_W) &&
+                    (canvas_y >= object_y) &&
+                    (canvas_y < object_y + IMAGE_H);
+
+        in_debug_hittable_region = debug_mode && !scene2 && valid &&
+                                   (canvas_x >= object_x) &&
+                                   (canvas_x < object_x + HITTABLE_WIDTH) &&
+                                   (canvas_y >= object_y) &&
+                                   (canvas_y < object_y + IMAGE_H);
+        in_debug_hittable_outline = in_debug_hittable_region &&
+                                    ((canvas_x < object_x + 2) ||
+                                     (canvas_x >= object_x + HITTABLE_WIDTH - 2) ||
+                                     (canvas_y < object_y + 2) ||
+                                     (canvas_y >= object_y + IMAGE_H - 2));
+
+        debug_marker_inner_radius = {5'd0, ball_radius} + 10'd2;
+        debug_marker_outer_radius = {5'd0, ball_radius} + 10'd8;
+        in_debug_ball_marker = debug_mode && !scene2 && valid &&
+                               (pitch_time_ms != 0) &&
+                               (((ball_dy <= 10'd1) &&
+                                 (ball_dx >= debug_marker_inner_radius) &&
+                                 (ball_dx <= debug_marker_outer_radius)) ||
+                                ((ball_dx <= 10'd1) &&
+                                 (ball_dy >= debug_marker_inner_radius) &&
+                                 (ball_dy <= debug_marker_outer_radius)));
+        in_debug_ball_red = debug_mode && !scene2 &&
+                            (pitch_time_ms >= 11'd750) &&
+                            (pitch_time_ms <= 11'd1250);
+
+        in_debug_path_trace = 1'b0;
+        trace_dx = 10'd0;
+        trace_dy = 10'd0;
+        if (debug_mode && scene2 && valid) begin
+            for (trace_pixel_index = 0;
+                 trace_pixel_index < DEBUG_TRACE_POINTS;
+                 trace_pixel_index = trace_pixel_index + 1) begin
+                if (trace_pixel_index < trajectory_trace_count) begin
+                    trace_dx = (canvas_x >= trajectory_trace_x[trace_pixel_index]) ?
+                               canvas_x - trajectory_trace_x[trace_pixel_index] :
+                               trajectory_trace_x[trace_pixel_index] - canvas_x;
+                    trace_dy = (canvas_y >= trajectory_trace_y[trace_pixel_index]) ?
+                               canvas_y - trajectory_trace_y[trace_pixel_index] :
+                               trajectory_trace_y[trace_pixel_index] - canvas_y;
+                    if ((trace_dx <= 10'd2) && (trace_dy <= 10'd2))
+                        in_debug_path_trace = 1'b1;
+                end
+            end
+        end
+    end
+
+    always_comb begin
+        logic [9:0] sx, sy;
+        logic [9:0] tx, ty;
+        logic [2:0] char_idx, col_idx, row_idx;
+        logic [7:0] ch;
+        logic [4:0] bits;
+        logic signed [10:0] bdx, bdy;
+        logic signed [10:0] ldx, ldy;
+
+        in_sb  = 1'b0;
+        sb_rgb = 12'h000;
+        ch     = 8'h20;
+
+        if (valid && canvas_x >= 10'd460 && canvas_x < 10'd628 &&
+            canvas_y >= 9'd400 && canvas_y < 9'd470) begin
+            in_sb = 1'b1;
+            sx = canvas_x - 10'd460;
+            sy = canvas_y - 9'd400;
+
+            sb_rgb = 12'h123;
+
+            if (sx == 10'd0 || sx == 10'd167 || sy == 10'd0 || sy == 10'd69) begin
+                sb_rgb = 12'h89A;
+            end
+            else if (sy == 10'd23 || sy == 10'd46) begin
+                sb_rgb = 12'h567;
+            end
+            else if (sy < 10'd23 && sx < 10'd116) begin
+                if (sx < 10'd6) begin
+                    sb_rgb = 12'h02B;
+                end
+                else if (sx >= 10'd84) begin
+                    sb_rgb = 12'hFFF;
+                    if (sx >= 10'd95 && sx < 10'd105 && sy >= 10'd5 && sy < 10'd19) begin
+                        col_idx = (sx - 10'd95) >> 1;
+                        row_idx = (sy - 10'd5) >> 1;
+                        ch = 8'h30 + {4'd0, away_score};
+                        bits = font_row(ch, row_idx);
+                        if (bits[4 - col_idx]) sb_rgb = 12'h000;
+                    end
+                end
+                else begin
+                    sb_rgb = 12'h234;
+                    if (sx >= 10'd14 && sx < 10'd62 && sy >= 10'd5 && sy < 10'd19) begin
+                        tx = sx - 10'd14; ty = sy - 10'd5;
+                        char_idx = tx / 10'd12; col_idx = (tx % 10'd12) >> 1; row_idx = ty >> 1;
+                        if (col_idx < 3'd5) begin
+                            case (char_idx)
+                                3'd0: ch="A"; 3'd1: ch="W"; 3'd2: ch="A"; 3'd3: ch="Y"; default: ch=" ";
+                            endcase
+                            bits = font_row(ch, row_idx);
+                            if (bits[4 - col_idx]) sb_rgb = 12'hFFF;
+                        end
+                    end
+                end
+            end
+            else if (sy > 10'd23 && sy < 10'd46 && sx < 10'd116) begin
+                if (sx < 10'd6) begin
+                    sb_rgb = 12'h06A;
+                end
+                else if (sx >= 10'd84) begin
+                    sb_rgb = 12'hFFF;
+                    if (sx >= 10'd95 && sx < 10'd105 && sy >= 10'd28 && sy < 10'd42) begin
+                        col_idx = (sx - 10'd95) >> 1;
+                        row_idx = (sy - 10'd28) >> 1;
+                        ch = 8'h30 + {4'd0, home_score};
+                        bits = font_row(ch, row_idx);
+                        if (bits[4 - col_idx]) sb_rgb = 12'h000;
+                    end
+                end
+                else begin
+                    sb_rgb = 12'h234;
+                    if (sx >= 10'd14 && sx < 10'd62 && sy >= 10'd28 && sy < 10'd42) begin
+                        tx = sx - 10'd14; ty = sy - 10'd28;
+                        char_idx = tx / 10'd12; col_idx = (tx % 10'd12) >> 1; row_idx = ty >> 1;
+                        if (col_idx < 3'd5) begin
+                            case (char_idx)
+                                3'd0: ch="H"; 3'd1: ch="O"; 3'd2: ch="M"; 3'd3: ch="E"; default: ch=" ";
+                            endcase
+                            bits = font_row(ch, row_idx);
+                            if (bits[4 - col_idx]) sb_rgb = 12'hFFF;
+                        end
+                    end
+                end
+            end
+            else if (sy < 10'd46 && sx >= 10'd116) begin
+                sb_rgb = 12'h112;
+                bdx = $signed({1'b0, sx}) - 11'sd142;
+                bdy = $signed({1'b0, sy}) - 11'sd14;
+                if ((bdx < 0 ? -bdx : bdx) + (bdy < 0 ? -bdy : bdy) <= 11'sd8) begin
+                    sb_rgb = bases[1] ? 12'hF11 : 12'hFFF;
+                end
+                bdx = $signed({1'b0, sx}) - 11'sd131;
+                bdy = $signed({1'b0, sy}) - 11'sd25;
+                if ((bdx < 0 ? -bdx : bdx) + (bdy < 0 ? -bdy : bdy) <= 11'sd8) begin
+                    sb_rgb = bases[2] ? 12'hF11 : 12'hFFF;
+                end
+                bdx = $signed({1'b0, sx}) - 11'sd153;
+                bdy = $signed({1'b0, sy}) - 11'sd25;
+                if ((bdx < 0 ? -bdx : bdx) + (bdy < 0 ? -bdy : bdy) <= 11'sd8) begin
+                    sb_rgb = bases[0] ? 12'hF11 : 12'hFFF;
+                end
+            end
+            else if (sy > 10'd46) begin
+                sb_rgb = 12'h112;
+
+                if (sx >= 10'd12 && sx < 10'd17 && sy >= 10'd54 && sy < 10'd61) begin
+                    bits = font_row("B", sy - 10'd54);
+                    if (bits[4 - (sx - 10'd12)]) sb_rgb = 12'hFFF;
+                end
+                else if (sx >= 10'd70 && sx < 10'd75 && sy >= 10'd54 && sy < 10'd61) begin
+                    bits = font_row("S", sy - 10'd54);
+                    if (bits[4 - (sx - 10'd70)]) sb_rgb = 12'hFFF;
+                end
+                else if (sx >= 10'd116 && sx < 10'd121 && sy >= 10'd54 && sy < 10'd61) begin
+                    bits = font_row("O", sy - 10'd54);
+                    if (bits[4 - (sx - 10'd116)]) sb_rgb = 12'hFFF;
+                end
+
+                ldy = $signed({1'b0, sy}) - 11'sd57;
+                if (ldy >= -11'sd4 && ldy <= 11'sd4) begin
+                    ldx = $signed({1'b0, sx}) - 11'sd28;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (balls >= 2'd1) ? 12'h0E0 : 12'hFFF;
+
+                    ldx = $signed({1'b0, sx}) - 11'sd40;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (balls >= 2'd2) ? 12'h0E0 : 12'hFFF;
+
+                    ldx = $signed({1'b0, sx}) - 11'sd52;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (balls >= 2'd3) ? 12'h0E0 : 12'hFFF;
+
+                    ldx = $signed({1'b0, sx}) - 11'sd86;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (strikes >= 2'd1) ? 12'hFE0 : 12'hFFF;
+
+                    ldx = $signed({1'b0, sx}) - 11'sd98;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (strikes >= 2'd2) ? 12'hFE0 : 12'hFFF;
+
+                    ldx = $signed({1'b0, sx}) - 11'sd132;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (outs >= 2'd1) ? 12'hF11 : 12'hFFF;
+
+                    ldx = $signed({1'b0, sx}) - 11'sd144;
+                    if (ldx >= -11'sd4 && ldx <= 11'sd4 && (int'(ldx)*int'(ldx) + int'(ldy)*int'(ldy) <= 18))
+                        sb_rgb = (outs >= 2'd2) ? 12'hF11 : 12'hFFF;
+                end
+            end
+        end
+    end
+
+    always_comb begin
+        background_color = BAT_UI_PALETTE[background_index * 12 +: 12];
+    end
+
+    always_ff @(posedge pclk) begin
+        if (reset) begin
+            ball_progress <= 8'd0;
+            flight_start_x <= ZONE_CENTER_X;
+            flight_start_y <= ZONE_CENTER_Y;
+            flight_direction <= HIT_STRAIGHT;
+        end else begin
+            if (hit_pulse) begin
+                flight_start_x <= ball_center_x;
+                flight_start_y <= BALL_HIT_START_Y;
+                flight_direction <= hit_direction;
+            end
+
+            if (scene2 && frame_end && (ball_progress != 8'hFF)) begin
+                if (ball_progress >= 8'd254)
+                    ball_progress <= 8'hFF;
+                else
+                    ball_progress <= ball_progress + 8'd2;
+            end else if (!scene2) begin
+                ball_progress <= 8'd0;
+            end
+        end
+    end
+
+    always_ff @(posedge pclk) begin
+        if (reset) begin
+            trajectory_trace_count <= 5'd0;
+            trajectory_trace_complete <= 1'b0;
+        end else if (!scene2) begin
+            trajectory_trace_count <= 5'd0;
+            trajectory_trace_complete <= 1'b0;
+        end else if (frame_end && !trajectory_trace_complete &&
+                     ((ball_progress[3:0] == 4'd0) ||
+                      (ball_progress == 8'hFF))) begin
+            for (trace_store_index = DEBUG_TRACE_POINTS - 1;
+                 trace_store_index > 0;
+                 trace_store_index = trace_store_index - 1) begin
+                trajectory_trace_x[trace_store_index] <=
+                    trajectory_trace_x[trace_store_index - 1];
+                trajectory_trace_y[trace_store_index] <=
+                    trajectory_trace_y[trace_store_index - 1];
+            end
+            trajectory_trace_x[0] <= flight_ball_x;
+            trajectory_trace_y[0] <= flight_ball_y;
+            if (trajectory_trace_count < DEBUG_TRACE_POINTS)
+                trajectory_trace_count <= trajectory_trace_count + 5'd1;
+            if (ball_progress == 8'hFF)
+                trajectory_trace_complete <= 1'b1;
+        end
+    end
+
+    batter_collision #(
+        .BAT_WIDTH(IMAGE_W),
+        .BAT_HEIGHT(IMAGE_H),
+        .HITTABLE_PERCENT(HITTABLE_PERCENT)
+    ) collision_detector (
+        .pclk(pclk),
+        .reset(reset),
+        .swing_pulse(swing_pulse),
+        .scene2(scene2),
+        .frame_end(frame_end),
+        .ball_x(ball_center_x),
+        .ball_y(ball_center_y),
+        .ball_radius(ball_radius),
+        .pitch_time_ms(pitch_time_ms),
+        .bat_x(object_x),
+        .bat_y(object_y),
+        .hit_pulse(hit_pulse),
+        .miss_pulse(miss_pulse),
+        .hit_direction(hit_direction)
+    );
+
+    always_ff @(posedge pclk) begin
+        if (reset) begin
+            background_valid_q <= 1'b0;
+            hit_image_q <= 1'b0;
+            zone_border_q <= 1'b0;
+            in_ball_q <= 1'b0;
+            in_object_q <= 1'b0;
+            bat_hollow_q <= 1'b0;
+            debug_mode_q <= 1'b0;
+            debug_hittable_q <= 1'b0;
+            debug_hittable_outline_q <= 1'b0;
+            debug_ball_marker_q <= 1'b0;
+            debug_aim_marker_q <= 1'b0;
+            debug_ball_red_q <= 1'b0;
+            debug_path_trace_q <= 1'b0;
+            in_sb_q <= 1'b0;
+            sb_rgb_q <= 12'h000;
+        end else begin
+            background_valid_q <= valid && in_canvas;
+            hit_image_q <= in_hit_image;
+            zone_border_q <= valid && zone_border && !scene2;
+            in_ball_q <= in_ball;
+            in_object_q <= valid && in_object && !scene2;
+            bat_hollow_q <= bat_hollow;
+            debug_mode_q <= debug_mode;
+            debug_hittable_q <= in_debug_hittable_region;
+            debug_hittable_outline_q <= in_debug_hittable_outline;
+            debug_ball_marker_q <= in_debug_ball_marker;
+            debug_aim_marker_q <= in_debug_aim_marker;
+            debug_ball_red_q <= in_debug_ball_red;
+            debug_path_trace_q <= in_debug_path_trace;
+            in_sb_q <= in_sb;
+            sb_rgb_q <= sb_rgb;
+        end
+    end
+
+    always_comb begin
+        vga_r = 4'h0;
+        vga_g = 4'h0;
+        vga_b = 4'h0;
+
+        if (background_valid_q) begin
+            vga_r = background_color[11:8];
+            vga_g = background_color[7:4];
+            vga_b = background_color[3:0];
+        end
+
+        if (zone_border_q) begin
+            vga_r = 4'hF;
+            vga_g = 4'hF;
+            vga_b = 4'hF;
+        end
+
+        if (hit_image_q) begin
+            vga_r = hit_image_pixel[11:8];
+            vga_g = hit_image_pixel[7:4];
+            vga_b = hit_image_pixel[3:0];
+        end
+
+        if (debug_path_trace_q) begin
+            vga_r = 4'h0;
+            vga_g = 4'hF;
+            vga_b = 4'hF;
+        end
+
+        if (in_ball_q) begin
+            vga_r = 4'hF;
+            vga_g = 4'hF;
+            vga_b = 4'hF;
+        end
+
+        if (in_object_q) begin
+            if (bat_pixel != 12'hFFF && bat_pixel != 12'hFFE) begin
+                if (bat_hollow_q) begin
+                    vga_r = ({1'b0, bat_pixel[11:8]} + {1'b0, vga_r}) >> 1;
+                    vga_g = ({1'b0, bat_pixel[7:4]} + {1'b0, vga_g}) >> 1;
+                    vga_b = ({1'b0, bat_pixel[3:0]} + {1'b0, vga_b}) >> 1;
+                end else begin
+                    vga_r = bat_pixel[11:8];
+                    vga_g = bat_pixel[7:4];
+                    vga_b = bat_pixel[3:0];
+                end
+            end
+        end
+
+        if (debug_hittable_q) begin
+            if (debug_hittable_outline_q) begin
+                vga_r = 4'h0;
+                vga_g = 4'hF;
+                vga_b = 4'h0;
+            end else if (in_object_q && bat_pixel != 12'hFFF &&
+                         bat_pixel != 12'hFFE) begin
+                vga_r = vga_r >> 1;
+                vga_g = 4'hF;
+                vga_b = vga_b >> 1;
+            end
+        end
+
+        if (debug_mode_q && in_ball_q) begin
+            if (debug_ball_red_q) begin
+                vga_r = 4'hF;
+                vga_g = 4'h0;
+                vga_b = 4'h0;
+            end else begin
+                vga_r = 4'hF;
+                vga_g = 4'hF;
+                vga_b = 4'hF;
+            end
+        end
+
+        if (debug_ball_marker_q) begin
+            vga_r = 4'h0;
+            vga_g = 4'hF;
+            vga_b = 4'h0;
+        end
+
+        if (debug_aim_marker_q) begin
+            vga_r = 4'hF;
+            vga_g = 4'hF;
+            vga_b = 4'h0;
+        end
+
+        if (in_sb_q) begin
+            vga_r = sb_rgb_q[11:8];
+            vga_g = sb_rgb_q[7:4];
+            vga_b = sb_rgb_q[3:0];
+        end
+    end
 
 endmodule

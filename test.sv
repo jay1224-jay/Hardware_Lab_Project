@@ -9,10 +9,14 @@ module top_pitch_vga (
     output logic        JSTK_MOSI,
     output logic        JSTK_SCLK,
     output logic        JSTK_CS,
-    // handshake
+    // handshake：送給打者端
     output logic        pmod_valid,
     output logic [4:0]  pmod_tx_data,
     input  logic        pmod_ack_in,
+    // handshake：接收打者端回傳結果
+    input  logic        pmod_fb_valid_in,
+    input  logic [1:0]  pmod_fb_rx_data,
+    output logic        pmod_fb_ack_out,
     // vga
     output logic        hsync,
     output logic        vsync,
@@ -50,14 +54,12 @@ module top_pitch_vga (
         .buttons    (jstk_btn)
     );
 
-    // 死區判斷（100MHz）
     logic up_done, down_done, left_done, right_done;
     assign up_done    = (jstk_y_axis < 8'd116);
     assign down_done  = (jstk_y_axis > 8'd140);
     assign left_done  = (jstk_x_axis > 10'd552);
     assign right_done = (jstk_x_axis < 10'd472);
 
-    // 同步器（100MHz -> 25MHz）
     logic up_reg, down_reg, left_reg, right_reg;
     logic up, down, left, right;
     always_ff @(posedge clk_25m) begin
@@ -130,7 +132,7 @@ module top_pitch_vga (
         .LED         (pitcher_led)
     );
 
-    // 5. 軌跡計算（含紅點軌跡紀錄）
+    // 5. 軌跡計算
     logic signed [10:0] ball_x, ball_y;
     logic [5:0]         ball_r;
     logic               pitch_active;
@@ -156,48 +158,75 @@ module top_pitch_vga (
         .trail_valid  (trail_valid)
     );
 
-    // 6. 記分板狀態：初始 0:0、2 出局、滿壘、0 好 0 壞，並依落點自動計算好壞球
+    // 6. 記分板狀態：由打者端回傳結果 (fb_data_clk) 同步更新
     logic [3:0] away_score;
     logic [3:0] home_score;
     logic [1:0] sb_balls;
     logic [1:0] sb_strikes;
     logic [1:0] sb_outs;
     logic [2:0] sb_bases;
-    logic       pitch_in_zone;
 
-    // 投手端好球帶框為 X:338~396 (367±29), Y:220~280 (250±30)
-    // 偏移量 = (aim - 16) * 4，故 9 <= aim <= 23 落在好球帶內
-    assign pitch_in_zone = (aim_x >= 5'd9) && (aim_x <= 5'd23) &&
-                           (aim_y >= 5'd9) && (aim_y <= 5'd23);
+    logic       fb_rx_start;
+    logic [5:0] fb_rx_data;
+    logic [1:0] fb_data_clk;
+    logic       fb_rx_toggle;
+    logic       fb_rx_meta, fb_rx_sync, fb_rx_seen;
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            fb_data_clk  <= 2'd0;
+            fb_rx_toggle <= 1'b0;
+        end else if (fb_rx_start) begin
+            fb_data_clk  <= fb_rx_data[1:0];
+            fb_rx_toggle <= ~fb_rx_toggle;
+        end
+    end
 
     always_ff @(posedge clk_25m) begin
         if (rst) begin
+            fb_rx_meta <= 1'b0;
+            fb_rx_sync <= 1'b0;
+            fb_rx_seen <= 1'b0;
             away_score <= 4'd0;
             home_score <= 4'd0;
             sb_balls   <= 2'd0;
             sb_strikes <= 2'd0;
             sb_outs    <= 2'd2;   // 2 人出局
             sb_bases   <= 3'b111; // 滿壘
-        end else if (pitch_done) begin
-            if (pitch_in_zone) begin
-                if (sb_strikes == 2'd2) begin
-                    sb_strikes <= 2'd0;
-                    sb_balls   <= 2'd0;
-                    sb_outs    <= 2'd2;
-                    sb_bases   <= 3'b111;
-                end else begin
-                    sb_strikes <= sb_strikes + 2'd1;
-                end
-            end else begin
-                if (sb_balls == 2'd3) begin
-                    sb_balls   <= 2'd0;
-                    sb_strikes <= 2'd0;
-                    sb_bases   <= 3'b111;
-                    if (away_score < 4'd9)
-                        away_score <= away_score + 4'd1;
-                end else begin
-                    sb_balls <= sb_balls + 2'd1;
-                end
+        end else begin
+            fb_rx_meta <= fb_rx_toggle;
+            fb_rx_sync <= fb_rx_meta;
+
+            if (fb_rx_sync != fb_rx_seen) begin
+                fb_rx_seen <= fb_rx_sync;
+                case (fb_data_clk)
+                    2'd1: begin // 好球（揮空或未揮進好球帶）
+                        if (sb_strikes == 2'd2) begin
+                            sb_strikes <= 2'd0;
+                            sb_balls   <= 2'd0;
+                            sb_outs    <= 2'd2;
+                            sb_bases   <= 3'b111;
+                        end else begin
+                            sb_strikes <= sb_strikes + 2'd1;
+                        end
+                    end
+                    2'd2: begin // 壞球
+                        if (sb_balls == 2'd3) begin
+                            sb_balls   <= 2'd0;
+                            sb_strikes <= 2'd0;
+                            sb_bases   <= 3'b111;
+                            if (away_score < 4'd9)
+                                away_score <= away_score + 4'd1;
+                        end else begin
+                            sb_balls <= sb_balls + 2'd1;
+                        end
+                    end
+                    2'd3: begin // 打中
+                        sb_balls   <= 2'd0;
+                        sb_strikes <= 2'd0;
+                    end
+                    default: ;
+                endcase
             end
         end
     end
@@ -253,7 +282,6 @@ module top_pitch_vga (
         SEND_AIM_Y = 2'd3
     } send_state_t;
 
-    // Handshake 傳送狀態機（修正 tx_start 競態與死鎖）
     send_state_t send_state;
     logic        tx_start;
     logic [4:0]  tx_data;
@@ -367,11 +395,11 @@ module top_pitch_vga (
         .pmod_valid    (pmod_valid),
         .pmod_tx_data  (pmod_tx_data),
         .pmod_ack_in   (pmod_ack_in),
-        .rx_start      (),
-        .rx_data       (),
-        .pmod_valid_in (1'b0),
-        .pmod_rx_data  (5'd0),
-        .pmod_ack_out  ()
+        .rx_start      (fb_rx_start),
+        .rx_data       (fb_rx_data),
+        .pmod_valid_in (pmod_fb_valid_in),
+        .pmod_rx_data  ({4'd0, pmod_fb_rx_data}),
+        .pmod_ack_out  (pmod_fb_ack_out)
     );
 
 endmodule

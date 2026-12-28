@@ -1,0 +1,70 @@
+## Clock signal (100MHz)
+set_property PACKAGE_PIN W5 [get_ports clk]
+set_property IOSTANDARD LVCMOS33 [get_ports clk]
+create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports clk]
+
+## LEDs
+set_property PACKAGE_PIN U16 [get_ports {LED[0]}]
+set_property PACKAGE_PIN E19 [get_ports {LED[1]}]
+set_property PACKAGE_PIN U19 [get_ports {LED[2]}]
+set_property PACKAGE_PIN V19 [get_ports {LED[3]}]
+set_property PACKAGE_PIN W18 [get_ports {LED[4]}]
+set_property PACKAGE_PIN U15 [get_ports {LED[5]}]
+set_property PACKAGE_PIN U14 [get_ports {LED[6]}]
+set_property PACKAGE_PIN V14 [get_ports {LED[7]}]
+set_property PACKAGE_PIN V13 [get_ports {LED[8]}]
+set_property PACKAGE_PIN V3  [get_ports {LED[9]}]
+set_property PACKAGE_PIN W3  [get_ports {LED[10]}]
+set_property PACKAGE_PIN U3  [get_ports {LED[11]}]
+set_property PACKAGE_PIN P3  [get_ports {LED[12]}]
+set_property PACKAGE_PIN N3  [get_ports {LED[13]}]
+set_property PACKAGE_PIN P1  [get_ports {LED[14]}]
+set_property PACKAGE_PIN L1  [get_ports {LED[15]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {LED[*]}]
+
+## Buttons
+set_property PACKAGE_PIN U18 [get_ports rst]
+set_property PACKAGE_PIN W19 [get_ports btnL]
+set_property PACKAGE_PIN T17 [get_ports btnR]
+set_property IOSTANDARD LVCMOS33 [get_ports {rst btnL btnR}]
+
+## Pmod Header JA (送球路封包給打者端)
+set_property PACKAGE_PIN J1 [get_ports pmod_valid]
+set_property PACKAGE_PIN L2 [get_ports pmod_ack_in]
+set_property PACKAGE_PIN J2 [get_ports {pmod_tx_data[0]}]
+set_property PACKAGE_PIN G2 [get_ports {pmod_tx_data[1]}]
+set_property PACKAGE_PIN H1 [get_ports {pmod_tx_data[2]}]
+set_property PACKAGE_PIN K2 [get_ports {pmod_tx_data[3]}]
+set_property PACKAGE_PIN H2 [get_ports {pmod_tx_data[4]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {pmod_valid pmod_ack_in pmod_tx_data[*]}]
+
+## Pmod Header JB (Joystick SPI)
+set_property PACKAGE_PIN A14 [get_ports JSTK_CS]
+set_property PACKAGE_PIN A16 [get_ports JSTK_MOSI]
+set_property PACKAGE_PIN B15 [get_ports JSTK_MISO]
+set_property PACKAGE_PIN B16 [get_ports JSTK_SCLK]
+set_property IOSTANDARD LVCMOS33 [get_ports {JSTK_CS JSTK_MOSI JSTK_MISO JSTK_SCLK}]
+
+## Pmod Header JC (接收打者端回傳結果)
+set_property PACKAGE_PIN K17 [get_ports pmod_fb_valid_in]
+set_property PACKAGE_PIN M18 [get_ports pmod_fb_ack_out]
+set_property PACKAGE_PIN N17 [get_ports {pmod_fb_rx_data[0]}]
+set_property PACKAGE_PIN P18 [get_ports {pmod_fb_rx_data[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {pmod_fb_valid_in pmod_fb_ack_out pmod_fb_rx_data[*]}]
+
+## VGA Connector
+set_property PACKAGE_PIN G19 [get_ports {vgaRed[0]}]
+set_property PACKAGE_PIN H19 [get_ports {vgaRed[1]}]
+set_property PACKAGE_PIN J19 [get_ports {vgaRed[2]}]
+set_property PACKAGE_PIN N19 [get_ports {vgaRed[3]}]
+set_property PACKAGE_PIN N18 [get_ports {vgaBlue[0]}]
+set_property PACKAGE_PIN L18 [get_ports {vgaBlue[1]}]
+set_property PACKAGE_PIN K18 [get_ports {vgaBlue[2]}]
+set_property PACKAGE_PIN J18 [get_ports {vgaBlue[3]}]
+set_property PACKAGE_PIN J17 [get_ports {vgaGreen[0]}]
+set_property PACKAGE_PIN H17 [get_ports {vgaGreen[1]}]
+set_property PACKAGE_PIN G17 [get_ports {vgaGreen[2]}]
+set_property PACKAGE_PIN D17 [get_ports {vgaGreen[3]}]
+set_property PACKAGE_PIN P19 [get_ports hsync]
+set_property PACKAGE_PIN R19 [get_ports vsync]
+set_property IOSTANDARD LVCMOS33 [get_ports {vgaRed[*] vgaGreen[*] vgaBlue[*] hsync vsync}]
