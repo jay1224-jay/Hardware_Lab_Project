@@ -86,7 +86,7 @@ module batter #(
     logic       debug_switch_sync;
     logic       frame_debug_mode;
 
-    // 左下角計分板資訊欄預設值（與投手端一致，後續可改接遊戲狀態）
+    // 右下角計分板資訊欄預設值（與投手端一致，後續可改接遊戲狀態）
     logic [3:0] away_score = 4'd0;
     logic [3:0] home_score = 4'd0;
     logic [1:0] sb_balls   = 2'd1;   // B: 1 綠 2 白
@@ -407,6 +407,8 @@ module batter #(
                 scene2_active <= 1'b0;
                 bat_hollow <= 1'b1;
             end else begin
+                if (live_pitch_start)
+                    bat_hollow <= 1'b1;
                 if (btn_deb_one && !scene2_active && bat_hollow)
                     bat_hollow <= 1'b0;
                 if (renderer_hit)
@@ -505,8 +507,8 @@ module batter_collision #(
     parameter integer BAT_WIDTH = 150,
     parameter integer BAT_HEIGHT = 15,
     parameter integer HITTABLE_PERCENT = 60,
-    parameter integer SWING_WINDOW_START_MS = 900,
-    parameter integer SWING_WINDOW_END_MS = 1100,
+    parameter integer SWING_WINDOW_START_MS = 750,
+    parameter integer SWING_WINDOW_END_MS = 1250,
     parameter integer MISS_FRAMES = 12
 ) (
     input  logic        pclk,
@@ -646,11 +648,11 @@ module trajectory_batter #(
     logic signed [18:0] progress_wide;
 
     // ------------------------------------------------------------------------
-    // 1. 組合邏輯：對應示意圖比例與 pitcher 變化球幅度
+    // 1. 組合邏輯：X 軸鏡像（投手與打者正對面視角）+ 偏移量 * 5 涵蓋壞球範圍
     // ------------------------------------------------------------------------
     always_comb begin
-        // 好球帶目標點：偏移量改為 * 5（aim 0~31 對應 ±80 px，可涵蓋外側大紅圈）
-        pitch_target_x = $signed(ZONE_CENTER_X) + (($signed({1'b0, cur_aim_x}) - 11'sd16) * 11'sd5);
+        // 好球帶目標點：X 軸取負號鏡像，* 5（aim 0~31 對應 ±80 px，超過白框半寬 55 px）
+        pitch_target_x = $signed(ZONE_CENTER_X) - (($signed({1'b0, cur_aim_x}) - 11'sd16) * 11'sd5);
         pitch_target_y = $signed(ZONE_CENTER_Y) + (($signed({1'b0, cur_aim_y}) - 11'sd16) * 11'sd5);
 
         // 晚期急墜因子：t^2 * (64 - t)，對齊 pitcher
@@ -715,7 +717,6 @@ module trajectory_batter #(
         end else begin
             pitch_done <= 1'b0;
 
-            // 收到投球啟動訊號，鎖存球種與目標落點
             if (pitch_start && !waiting_delay && !pitch_active) begin
                 cur_pitch_type <= pitch_type;
                 cur_aim_x      <= aim_x;
@@ -747,7 +748,6 @@ module trajectory_batter #(
                         pitch_progress <= pitch_progress + 7'd1;
                         ball_x         <= $signed(PITCH_START_X) + pitch_dx[10:0] + pitch_break_x;
                         ball_y         <= $signed(PITCH_START_Y) + pitch_dy[10:0] + pitch_break_y;
-                        // 半徑從 6 放大到 14（64 幀內線性放大 8 px，每 8 幀 +1）
                         ball_r         <= 5'd6 + (pitch_progress >> 3);
                     end else begin
                         ball_x       <= pitch_target_x;
@@ -789,7 +789,7 @@ module vga_render #(
     input  logic        swing_pulse,
     input  logic        bat_hollow,
 
-    // 左下角計分板資訊欄輸入
+    // 右下角計分板資訊欄輸入
     input  logic [3:0]  away_score, // 客隊分數 (0~9)
     input  logic [3:0]  home_score, // 主隊分數 (0~9)
     input  logic [1:0]  balls,      // 壞球 (0~3)
@@ -904,7 +904,7 @@ module vga_render #(
     assign frame_end = valid && (h_cnt == CANVAS_W - 1) &&
                        (v_cnt == CANVAS_H - 1);
 
-    // --- 5x7 點陣字型查表函式（供左下角計分板使用） ---
+    // --- 5x7 點陣字型查表函式（供右下角計分板使用） ---
     function automatic logic [4:0] font_row(input logic [7:0] ch, input logic [2:0] row);
         case (ch)
             "0": case (row)
@@ -1043,8 +1043,8 @@ module vga_render #(
              (canvas_y < ZONE_CENTER_Y - ZONE_SIZE / 2 + ZONE_BORDER) ||
              (canvas_y >= ZONE_CENTER_Y + ZONE_SIZE / 2 - ZONE_BORDER));
 
-        // 準心座標對齊 trajectory_batter（* 5，涵蓋好壞球範圍）
-        aim_marker_x = ZONE_CENTER_X + (($signed({1'b0, aim_x}) - 11'sd16) * 11'sd5);
+        // 準心座標對齊 trajectory_batter（X 軸鏡像 + * 5 涵蓋好壞球範圍）
+        aim_marker_x = ZONE_CENTER_X - (($signed({1'b0, aim_x}) - 11'sd16) * 11'sd5);
         aim_marker_y = ZONE_CENTER_Y + (($signed({1'b0, aim_y}) - 11'sd16) * 11'sd5);
         in_debug_aim_marker = debug_mode && !scene2 && valid &&
                               (canvas_x >= aim_marker_x - 10'd4) &&
@@ -1152,8 +1152,8 @@ module vga_render #(
                                  (ball_dy >= debug_marker_inner_radius) &&
                                  (ball_dy <= debug_marker_outer_radius)));
         in_debug_ball_red = debug_mode && !scene2 &&
-                            (pitch_time_ms >= 11'd900) &&
-                            (pitch_time_ms <= 11'd1100);
+                            (pitch_time_ms >= 11'd750) &&
+                            (pitch_time_ms <= 11'd1250);
 
         in_debug_path_trace = 1'b0;
         trace_dx = 10'd0;
@@ -1176,7 +1176,7 @@ module vga_render #(
         end
     end
 
-    // --- 左下角轉播風格計分板 (X: 12~180, Y: 400~470) ---
+    // --- 右下角轉播風格計分板 (X: 460~628, Y: 400~470) ---
     always_comb begin
         logic [9:0] sx, sy;
         logic [9:0] tx, ty;
@@ -1190,10 +1190,10 @@ module vga_render #(
         sb_rgb = 12'h000;
         ch     = 8'h20;
 
-        if (valid && canvas_x >= 10'd12 && canvas_x < 10'd180 &&
+        if (valid && canvas_x >= 10'd460 && canvas_x < 10'd628 &&
             canvas_y >= 9'd400 && canvas_y < 9'd470) begin
             in_sb = 1'b1;
-            sx = canvas_x - 10'd12;  // 0 ~ 167
+            sx = canvas_x - 10'd460; // 0 ~ 167
             sy = canvas_y - 9'd400;  // 0 ~ 69
 
             sb_rgb = 12'h123;
@@ -1537,7 +1537,7 @@ module vga_render #(
             vga_b = 4'h0;
         end
 
-        // 最上層：左下角轉播風格計分板
+        // 最上層：右下角轉播風格計分板
         if (in_sb_q) begin
             vga_r = sb_rgb_q[11:8];
             vga_g = sb_rgb_q[7:4];
