@@ -1,4 +1,4 @@
-module pitcher_test (
+module pitcher (
     input  logic        clk,
     input  logic        rst,
     input  logic        tick_60hz,
@@ -6,9 +6,8 @@ module pitcher_test (
     input  logic        up,
     input  logic        down,
     input  logic        left,
-    input  logic        right,
-    input  logic        enter,       // btnR：確定投球位置
-    input  logic        btn_confirm, // btnR：確定球路
+    input  logic        right,    
+    input  logic        btn_confirm, // btnR：確定球路、確定投球位置
     input  logic        btn_cancel,  // btnL：取消重選
 
     input  logic        pitch_done,
@@ -50,45 +49,35 @@ module pitcher_test (
 
             case (state)
                 STATE_TYPE: begin
-                    LED[4:0]  <= 5'b00001;
                     done_seen <= 1'b0;
                     aim_div   <= 3'd0;
 
                     if (up) begin
                         pitch_type <= PITCH_4SEAM;
-                        LED[15:12] <= 4'b0001;
                         state      <= STATE_CONFIRM;
                     end else if (left) begin
                         pitch_type <= PITCH_CURVE;
-                        LED[15:12] <= 4'b0010;
                         state      <= STATE_CONFIRM;
                     end else if (down) begin
                         pitch_type <= PITCH_SPLIT;
-                        LED[15:12] <= 4'b0100;
                         state      <= STATE_CONFIRM;
                     end else if (right) begin
                         pitch_type <= PITCH_SINKER;
-                        LED[15:12] <= 4'b1000;
                         state      <= STATE_CONFIRM;
                     end
                 end
 
                 STATE_CONFIRM: begin
-                    LED[4:0] <= 5'b10000;
-
                     if (btn_confirm) begin
                         aim_x <= 5'd16;
                         aim_y <= 5'd16;
                         state <= STATE_AIM;
                     end else if (btn_cancel) begin
-                        LED[15:12] <= 4'b0000;
                         state      <= STATE_TYPE;
                     end
                 end
 
                 STATE_AIM: begin
-                    LED[4:0] <= 5'b00010;
-
                     if (tick_60hz) begin
                         if (aim_div == 3'd5) begin
                             aim_div <= 3'd0;
@@ -101,20 +90,18 @@ module pitcher_test (
                         end
                     end
 
-                    if (enter) begin
+                    if (btn_confirm) begin
                         state <= STATE_SEND;
                     end
                 end
 
                 STATE_SEND: begin
-                    LED[4:0]    <= 5'b00100;
                     pitch_start <= 1'b1;
                     done_seen   <= 1'b0;
                     state       <= STATE_WAIT;
                 end
 
                 STATE_WAIT: begin
-                    LED[4:0] <= 5'b01000;
                     if (pitch_done) begin
                         done_seen <= 1'b1;
                     end

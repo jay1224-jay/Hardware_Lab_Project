@@ -82,7 +82,6 @@ module top_pitch_vga (
     one_pulse onepulse_btnL (.clk(clk_25m), .pb_in(btnL_debounced), .pb_out(btnL_1pulse));
 
     // 3. VGA 時序控制
-
     logic frame_tick, vsync_delay, valid;
     logic [9:0] h_cnt, v_cnt;
 
@@ -121,8 +120,7 @@ module top_pitch_vga (
         .down        (down),
         .left        (left),
         .right       (right),
-        .enter       (btnR_1pulse), // 同樣用 btnR 確認投球位置
-        .btn_confirm (btnR_1pulse), // 用 btnR 確認球路
+        .btn_confirm (btnR_1pulse), // 用 btnR 確認球路、確認投球位置
         .btn_cancel  (btnL_1pulse), // 用 btnL 取消重選
         .pitch_done  (pitch_done),
         .pitch_type  (pitch_type),
@@ -191,24 +189,25 @@ module top_pitch_vga (
         .strikes      (sb_strikes),
         .outs         (sb_outs),
         .bases        (sb_bases),
-        .vgaRed        (vgaRed),
-        .vgaGreen        (vgaGreen),
-        .vgaBlue        (vgaBlue)
+        .vgaRed       (vgaRed),
+        .vgaGreen     (vgaGreen),
+        .vgaBlue      (vgaBlue)
     );
 
-    logic pstart_meta, pstart_sync, pstart_prev, start_seq_100m;
+    // pitch_start (25MHz -> 100MHz)
+    logic pitch_start_reg1, pitch_start_reg2, pitch_start_reg3, pitch_start_100m;
     always_ff @(posedge clk) begin
         if (rst) begin
-            pstart_meta <= 1'b0;
-            pstart_sync <= 1'b0;
-            pstart_prev <= 1'b0;
+            pitch_start_reg1 <= 1'b0;
+            pitch_start_reg2 <= 1'b0;
+            pitch_start_reg3 <= 1'b0;
         end else begin
-            pstart_meta <= pitch_start;
-            pstart_sync <= pstart_meta;
-            pstart_prev <= pstart_sync;
+            pitch_start_reg1 <= pitch_start;
+            pitch_start_reg2 <= pitch_start_reg1;
+            pitch_start_reg3 <= pitch_start_reg2;
         end
     end
-    assign start_seq_100m = pstart_sync && !pstart_prev;
+    assign pitch_start_100m = pitch_start_reg2 && !pitch_start_reg3;
 
     typedef enum logic [1:0] {
         SEND_IDLE  = 2'd0,
@@ -218,11 +217,11 @@ module top_pitch_vga (
     } send_state_t;
 
 // Handshake 傳送狀態機（含 tx_busy_seen 保護與即時 LED 監控）
+   // Handshake 傳送狀態機（修正 tx_start 競態與死鎖）
     send_state_t send_state;
     logic        tx_start;
     logic [4:0]  tx_data;
     logic        tx_busy;
-    logic        tx_sent;
     logic        tx_busy_seen;
 
     logic [1:0]  latched_type;
@@ -234,20 +233,18 @@ module top_pitch_vga (
             send_state   <= SEND_IDLE;
             tx_start     <= 1'b0;
             tx_data      <= 5'd0;
-            tx_sent      <= 1'b0;
             tx_busy_seen <= 1'b0;
             tx_done_led  <= 3'b000;
             latched_type <= 2'd0;
             latched_x    <= 5'd16;
             latched_y    <= 5'd16;
         end else begin
-            tx_start <= 1'b0; // 預設 0，維持單拍脈衝
+            tx_start <= 1'b0;
 
             case (send_state)
                 SEND_IDLE: begin
-                    tx_sent      <= 1'b0;
                     tx_busy_seen <= 1'b0;
-                    if (start_seq_100m) begin
+                    if (pitch_start_100m) begin
                         latched_type <= pitch_type;
                         latched_x    <= aim_x;
                         latched_y    <= aim_y;
@@ -257,53 +254,49 @@ module top_pitch_vga (
                 end
 
                 SEND_TYPE: begin
-                    if (!tx_sent && !tx_busy) begin
-                        tx_data      <= {3'd0, latched_type};
-                        tx_start     <= 1'b1;
-                        tx_sent      <= 1'b1;
-                        tx_busy_seen <= 1'b0;
-                    end else if (tx_sent) begin
-                        if (tx_busy) tx_busy_seen <= 1'b1;
-                        if (tx_busy_seen && !tx_busy) begin
-                            tx_sent        <= 1'b0;
-                            tx_busy_seen   <= 1'b0;
-                            tx_done_led[0] <= 1'b1;
-                            send_state     <= SEND_AIM_X;
+                    if (!tx_busy_seen) begin
+                        if (!tx_busy) begin
+                            // 維持 tx_start = 1 直到 handshake 真的進入 busy 狀態
+                            tx_data  <= {3'd0, latched_type};
+                            tx_start <= 1'b1;
+                        end else begin
+                            tx_busy_seen <= 1'b1;
                         end
+                    end else if (!tx_busy) begin
+                        // 已經看過 busy=1，現在回到 busy=0 代表這一筆交握完成
+                        tx_busy_seen   <= 1'b0;
+                        tx_done_led[0] <= 1'b1;
+                        send_state     <= SEND_AIM_X;
                     end
                 end
 
                 SEND_AIM_X: begin
-                    if (!tx_sent && !tx_busy) begin
-                        tx_data      <= latched_x;
-                        tx_start     <= 1'b1;
-                        tx_sent      <= 1'b1;
-                        tx_busy_seen <= 1'b0;
-                    end else if (tx_sent) begin
-                        if (tx_busy) tx_busy_seen <= 1'b1;
-                        if (tx_busy_seen && !tx_busy) begin
-                            tx_sent        <= 1'b0;
-                            tx_busy_seen   <= 1'b0;
-                            tx_done_led[1] <= 1'b1;
-                            send_state     <= SEND_AIM_Y;
+                    if (!tx_busy_seen) begin
+                        if (!tx_busy) begin
+                            tx_data  <= latched_x;
+                            tx_start <= 1'b1;
+                        end else begin
+                            tx_busy_seen <= 1'b1;
                         end
+                    end else if (!tx_busy) begin
+                        tx_busy_seen   <= 1'b0;
+                        tx_done_led[1] <= 1'b1;
+                        send_state     <= SEND_AIM_Y;
                     end
                 end
 
                 SEND_AIM_Y: begin
-                    if (!tx_sent && !tx_busy) begin
-                        tx_data      <= latched_y;
-                        tx_start     <= 1'b1;
-                        tx_sent      <= 1'b1;
-                        tx_busy_seen <= 1'b0;
-                    end else if (tx_sent) begin
-                        if (tx_busy) tx_busy_seen <= 1'b1;
-                        if (tx_busy_seen && !tx_busy) begin
-                            tx_sent        <= 1'b0;
-                            tx_busy_seen   <= 1'b0;
-                            tx_done_led[2] <= 1'b1;
-                            send_state     <= SEND_IDLE;
+                    if (!tx_busy_seen) begin
+                        if (!tx_busy) begin
+                            tx_data  <= latched_y;
+                            tx_start <= 1'b1;
+                        end else begin
+                            tx_busy_seen <= 1'b1;
                         end
+                    end else if (!tx_busy) begin
+                        tx_busy_seen   <= 1'b0;
+                        tx_done_led[2] <= 1'b1;
+                        send_state     <= SEND_IDLE;
                     end
                 end
             endcase
@@ -312,18 +305,33 @@ module top_pitch_vga (
 
     // 即時監控：
     // [15:12] 球種 | [11] 傳送中 | [10] tx_busy | [9] pmod_ack_in | [8] pmod_valid | [7:5] 完成燈 | [4:0] 投手狀態
+    logic       is_locked;
+    logic [1:0] disp_type;
+    logic [4:0] disp_x, disp_y;
+
+    assign is_locked = (pitch_state == 3'd2) || (pitch_state == 3'd3);
+    assign disp_type = is_locked ? latched_type : pitch_type;
+    assign disp_x    = is_locked ? latched_x    : aim_x;
+    assign disp_y    = is_locked ? latched_y    : aim_y;
+
+    // LED 配置：
+    // [15:14] pitch_type  (2-bit：00直球 / 01滑球 / 10指叉 / 11伸卡)
+    // [13:9]  aim_x       (5-bit：0~31，中心 16 = 10000)
+    // [8:4]   aim_y       (5-bit：0~31，中心 16 = 10000)
+    // [3]     傳送中      (send_state != SEND_IDLE)
+    // [2:0]   tx_done_led (3次傳送完成燈：001 -> 011 -> 111)
     assign LED = {
-        pitcher_led[15:12],
-        (send_state != SEND_IDLE),
-        tx_busy,
-        pmod_ack_in,
-        pmod_valid,
-        tx_done_led,
-        pitcher_led[4:0]
+        disp_type,                 // LED[15:14]
+        disp_x,                    // LED[13:9]
+        disp_y,                    // LED[8:4]
+        (send_state != SEND_IDLE), // LED[3]
+        tx_busy,                   // LED[2]
+        pmod_valid,                // LED[1]
+        pmod_ack_in                // LED[0]
     };
 
     handshake #(
-        .WIDTH(5)
+        .WIDTH(6)
     ) pitcher_handshake (
         .clk           (clk),
         .rst           (rst),
@@ -331,12 +339,12 @@ module top_pitch_vga (
         .tx_data       (tx_data),
         .tx_busy       (tx_busy),
         .pmod_valid    (pmod_valid),
-        .pmod_rx_data  (pmod_tx_data),
+        .pmod_tx_data  (pmod_tx_data),
         .pmod_ack_in   (pmod_ack_in),
         .rx_start      (),
         .rx_data       (),
         .pmod_valid_in (1'b0),
-        .pmod_tx_data  (5'd0),
+        .pmod_rx_data  (5'd0),
         .pmod_ack_out  ()
     );
 
@@ -393,45 +401,35 @@ module pitcher_test (
 
             case (state)
                 STATE_TYPE: begin
-                    LED[4:0]  <= 5'b00001;
                     done_seen <= 1'b0;
                     aim_div   <= 3'd0;
 
                     if (up) begin
                         pitch_type <= PITCH_4SEAM;
-                        LED[15:12] <= 4'b0001;
                         state      <= STATE_CONFIRM;
                     end else if (left) begin
                         pitch_type <= PITCH_CURVE;
-                        LED[15:12] <= 4'b0010;
                         state      <= STATE_CONFIRM;
                     end else if (down) begin
                         pitch_type <= PITCH_SPLIT;
-                        LED[15:12] <= 4'b0100;
                         state      <= STATE_CONFIRM;
                     end else if (right) begin
                         pitch_type <= PITCH_SINKER;
-                        LED[15:12] <= 4'b1000;
                         state      <= STATE_CONFIRM;
                     end
                 end
 
                 STATE_CONFIRM: begin
-                    LED[4:0] <= 5'b10000;
-
                     if (btn_confirm) begin
                         aim_x <= 5'd16;
                         aim_y <= 5'd16;
                         state <= STATE_AIM;
                     end else if (btn_cancel) begin
-                        LED[15:12] <= 4'b0000;
                         state      <= STATE_TYPE;
                     end
                 end
 
                 STATE_AIM: begin
-                    LED[4:0] <= 5'b00010;
-
                     if (tick_60hz) begin
                         if (aim_div == 3'd5) begin
                             aim_div <= 3'd0;
@@ -450,14 +448,12 @@ module pitcher_test (
                 end
 
                 STATE_SEND: begin
-                    LED[4:0]    <= 5'b00100;
                     pitch_start <= 1'b1;
                     done_seen   <= 1'b0;
                     state       <= STATE_WAIT;
                 end
 
                 STATE_WAIT: begin
-                    LED[4:0] <= 5'b01000;
                     if (pitch_done) begin
                         done_seen <= 1'b1;
                     end
@@ -518,8 +514,6 @@ module trajectory_test (
     logic signed [23:0] split_drop;
     logic signed [18:0] dx, dy;
 
-    integer i;
-
     always_comb begin
         // <<< 2 (乘以 4)，可投到好球帶外約 2~3 顆球的壞球範圍
         target_x = ZONE_CX + (($signed({1'b0, aim_x}) - 11'sd16) <<< 2);
@@ -566,7 +560,7 @@ module trajectory_test (
             pitch_done     <= 1'b0;
             cur_pitch_type <= PITCH_4SEAM;
             trail_valid    <= 16'd0;
-            for (i = 0; i < 16; i = i + 1) begin
+            for (integer i = 0; i < 16; i = i + 1) begin
                 trail_x[i] <= 11'sd0;
                 trail_y[i] <= 11'sd0;
             end

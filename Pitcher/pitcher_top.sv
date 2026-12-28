@@ -1,36 +1,35 @@
-module top_pitch_vga (
-    input  logic        clk,        // 100MHz (W5)
+module top_pitch (
+    input  logic        clk,        // 100MHz
     input  logic        rst,        // Reset
-
-    input  logic        btnR,       // 確定球路 & 確定投球位置 (T17)
-    input  logic        btnL,       // 取消重選 (W19)
-
+    // button
+    input  logic        btnR,       // 確定球路 & 確定投球位置
+    input  logic        btnL,       // 取消重選 
+    //joystick
     input  logic        JSTK_MISO,
     output logic        JSTK_MOSI,
     output logic        JSTK_SCLK,
     output logic        JSTK_CS,
-
-    output logic [5:0]  pmod_tx_data,
-    output logic        pmod_valid_out,
+    //handshake
+    output logic        pmod_valid,
+    output logic [4:0]  pmod_tx_data,
     input  logic        pmod_ack_in,
-
-    output logic [15:0] LED,
-
+    //vga
     output logic        hsync,
     output logic        vsync,
-    output logic [3:0]  vga_r,
-    output logic [3:0]  vga_g,
-    output logic [3:0]  vga_b
+    output logic [3:0]  vgaRed,
+    output logic [3:0]  vgaGreen,
+    output logic [3:0]  vgaBlue,
+    //debug
+    output logic [15:0] LED
 );
-    // 1. 除頻 100MHz -> 25MHz
-    logic [1:0] div_cnt = 2'd0;
-    logic       clk_25m;
-    always_ff @(posedge clk) begin
-        div_cnt <= div_cnt + 2'd1;
-    end
-    assign clk_25m = div_cnt[1];
+    // 1. 除頻 100MHz -> 25MHZ
+    logic clk_25m;
+    clock_divider #(.n(2)) clock_divider_25m (
+        .clk(clk),
+        .clk_div(clk_25m)
+    );
 
-    // 2. 搖桿模組 (100MHz 域)
+    // 2. 搖桿 (100MHz)
     logic [8:0] jstk_x;
     logic [7:0] jstk_y;
     logic [9:0] jstk_x_axis;
@@ -51,99 +50,60 @@ module top_pitch_vga (
         .buttons    (jstk_btn)
     );
 
-    // 死區判斷（100MHz 域原始訊號）
-    logic up_raw, down_raw, left_raw, right_raw;
-    assign up_raw    = (jstk_y_axis < 8'd116);
-    assign down_raw  = (jstk_y_axis > 8'd140);
-    assign left_raw  = (jstk_x_axis > 10'd552);
-    assign right_raw = (jstk_x_axis < 10'd472);
+    // 死區判斷（100MHz）
+    logic up_done, down_done, left_done, right_done;
+    assign up_done    = (jstk_y_axis < 8'd116);
+    assign down_done  = (jstk_y_axis > 8'd140);
+    assign left_done  = (jstk_x_axis > 10'd552);
+    assign right_done = (jstk_x_axis < 10'd472);
 
-    // 搖桿方向 CDC 兩級同步器（100MHz -> 25MHz）
-    logic up_meta, down_meta, left_meta, right_meta;
+    // 同步器（100MHz -> 25MHz）
+    logic up_reg, down_reg, left_reg, right_reg;
     logic up, down, left, right;
     always_ff @(posedge clk_25m) begin
         if (rst) begin
-            up_meta    <= 1'b0; up    <= 1'b0;
-            down_meta  <= 1'b0; down  <= 1'b0;
-            left_meta  <= 1'b0; left  <= 1'b0;
-            right_meta <= 1'b0; right <= 1'b0;
+            up_reg    <= 1'b0; up    <= 1'b0;
+            down_reg  <= 1'b0; down  <= 1'b0;
+            left_reg  <= 1'b0; left  <= 1'b0;
+            right_reg <= 1'b0; right <= 1'b0;
         end else begin
-            up_meta    <= up_raw;    up    <= up_meta;
-            down_meta  <= down_raw;  down  <= down_meta;
-            left_meta  <= left_raw;  left  <= left_meta;
-            right_meta <= right_raw; right <= right_meta;
+            up_reg    <= up_done;    up    <= up_reg;
+            down_reg  <= down_done;  down  <= down_reg;
+            left_reg  <= left_done;  left  <= left_reg;
+            right_reg <= right_done; right <= right_reg;
         end
     end
 
-    // btnR、btnL 除彈跳與上升沿偵測（25MHz 域）
-    localparam integer BTN_DEBOUNCE_CYCLES = 250_000;
-
-    logic btn_r_pulse, btn_l_pulse;
-    logic br_meta, br_sync, br_deb, br_prev;
-    logic [18:0] br_count;
-    logic bl_meta, bl_sync, bl_deb, bl_prev;
-    logic [18:0] bl_count;
-
-    always_ff @(posedge clk_25m) begin
-        if (rst) begin
-            br_meta <= 1'b0; br_sync <= 1'b0; br_deb <= 1'b0; br_prev <= 1'b0; br_count <= 19'd0;
-            bl_meta <= 1'b0; bl_sync <= 1'b0; bl_deb <= 1'b0; bl_prev <= 1'b0; bl_count <= 19'd0;
-        end else begin
-            // btnR (確定球路 & 鎖定位置投球)
-            br_meta <= btnR;
-            br_sync <= br_meta;
-            br_prev <= br_deb;
-            if (br_sync == br_deb) begin
-                br_count <= 19'd0;
-            end else if (br_count == BTN_DEBOUNCE_CYCLES - 1) begin
-                br_deb   <= br_sync;
-                br_count <= 19'd0;
-            end else begin
-                br_count <= br_count + 19'd1;
-            end
-
-            // btnL (取消)
-            bl_meta <= btnL;
-            bl_sync <= bl_meta;
-            bl_prev <= bl_deb;
-            if (bl_sync == bl_deb) begin
-                bl_count <= 19'd0;
-            end else if (bl_count == BTN_DEBOUNCE_CYCLES - 1) begin
-                bl_deb   <= bl_sync;
-                bl_count <= 19'd0;
-            end else begin
-                bl_count <= bl_count + 19'd1;
-            end
-        end
-    end
-    assign btn_r_pulse = br_deb && !br_prev;
-    assign btn_l_pulse = bl_deb && !bl_prev;
+    // buttun debounce and onepulse（100MHz）
+    logic btnR_debounced, btnL_debounced, btnR_1pulse, btnL_1pulse;
+    debounce debounce_btnR (.clk(clk), .pb(btnR), .pb_debounced(btnR_debounced));
+    debounce debounce_btnL (.clk(clk), .pb(btnL), .pb_debounced(btnL_debounced));
+    one_pulse onepulse_btnR (.clk(clk_25m), .pb_in(btnR_debounced), .pb_out(btnR_1pulse));
+    one_pulse onepulse_btnL (.clk(clk_25m), .pb_in(btnL_debounced), .pb_out(btnL_1pulse));
 
     // 3. VGA 時序控制
-    logic       hsync_raw, vsync_raw;
-    logic       video_on, frame_tick;
-    logic [9:0] px, py;
+    logic frame_tick, vsync_delay, valid;
+    logic [9:0] h_cnt, v_cnt;
 
-    vga_sync u_vga (
-        .clk_25m    (clk_25m),
-        .rst        (rst),
-        .hsync      (hsync_raw),
-        .vsync      (vsync_raw),
-        .video_on   (video_on),
-        .px         (px),
-        .py         (py),
-        .frame_tick (frame_tick)
+    vga_controller u_vga (
+        .pclk  (clk_25m),
+        .reset (rst),
+        .hsync (hsync),
+        .vsync (vsync),
+        .valid (valid),
+        .h_cnt (h_cnt),
+        .v_cnt (v_cnt)
     );
 
     always_ff @(posedge clk_25m) begin
         if (rst) begin
-            hsync <= 1'b1;
-            vsync <= 1'b1;
+            vsync_delay <= 1'b1;
         end else begin
-            hsync <= hsync_raw;
-            vsync <= vsync_raw;
+            vsync_delay <= vsync;
         end
     end
+
+    assign frame_tick = vsync_delay && !vsync;
 
     // 4. 投手狀態機
     logic [1:0] pitch_type;
@@ -151,20 +111,8 @@ module top_pitch_vga (
     logic       pitch_start, pitch_done;
     logic [2:0] pitch_state;
 
-    logic [5:0] tx_data;
-    logic       tx_start;
-    logic       tx_busy;
-    logic [1:0] tx_field;
-    logic [1:0] tx_state;
-    logic       rx_start_unused;
-    logic [5:0] rx_data_unused;
-    logic       ack_unused;
-
-    localparam logic [1:0] TX_IDLE      = 2'd0;
-    localparam logic [1:0] TX_WAIT_BUSY = 2'd1;
-    localparam logic [1:0] TX_WAIT_DONE = 2'd2;
-
-    pitcher_test u_pitcher (
+    logic [15:0] pitcher_led;
+    pitcher u_pitcher (
         .clk         (clk_25m),
         .rst         (rst),
         .tick_60hz   (frame_tick),
@@ -172,83 +120,16 @@ module top_pitch_vga (
         .down        (down),
         .left        (left),
         .right       (right),
-        .enter       (btn_r_pulse), // 同樣用 btnR 確認投球位置
-        .btn_confirm (btn_r_pulse), // 用 btnR 確認球路
-        .btn_cancel  (btn_l_pulse), // 用 btnL 取消重選
+        .btn_confirm (btnR_1pulse), // 用 btnR 確認球路、確認投球位置
+        .btn_cancel  (btnL_1pulse), // 用 btnL 取消重選
         .pitch_done  (pitch_done),
         .pitch_type  (pitch_type),
         .aim_x       (aim_x),
         .aim_y       (aim_y),
         .pitch_start (pitch_start),
         .state_out   (pitch_state),
-        .LED         (LED)
+        .LED         (pitcher_led)
     );
-
-    // Send one 6-bit field per REQ/ACK transaction: aim_x, aim_y, pitch_type.
-    handshake #(
-        .WIDTH(6)
-    ) pitcher_handshake (
-        .clk(clk_25m),
-        .rst(rst),
-        .tx_start(tx_start),
-        .tx_data(tx_data),
-        .tx_busy(tx_busy),
-        .pmod_valid(pmod_valid_out),
-        .pmod_rx_data(pmod_tx_data),
-        .pmod_ack_in(pmod_ack_in),
-        .rx_start(rx_start_unused),
-        .rx_data(rx_data_unused),
-        .pmod_valid_in(1'b0),
-        .pmod_tx_data(6'd0),
-        .pmod_ack_out(ack_unused)
-    );
-
-    always_ff @(posedge clk_25m) begin
-        if (rst) begin
-            tx_data  <= 6'd0;
-            tx_start <= 1'b0;
-            tx_field <= 2'd0;
-            tx_state <= TX_IDLE;
-        end else begin
-            tx_start <= 1'b0;
-            case (tx_state)
-                TX_IDLE: begin
-                    if (pitch_start) begin
-                        tx_field <= 2'd0;
-                        tx_data  <= {1'b0, aim_x};
-                        tx_start <= 1'b1;
-                        tx_state <= TX_WAIT_BUSY;
-                    end
-                end
-                TX_WAIT_BUSY: begin
-                    if (tx_busy)
-                        tx_state <= TX_WAIT_DONE;
-                end
-                TX_WAIT_DONE: begin
-                    if (!tx_busy) begin
-                        case (tx_field)
-                            2'd0: begin
-                                tx_field <= 2'd1;
-                                tx_data  <= {1'b0, aim_y};
-                                tx_start <= 1'b1;
-                                tx_state <= TX_WAIT_BUSY;
-                            end
-                            2'd1: begin
-                                tx_field <= 2'd2;
-                                tx_data  <= {4'd0, pitch_type};
-                                tx_start <= 1'b1;
-                                tx_state <= TX_WAIT_BUSY;
-                            end
-                            default: begin
-                                tx_state <= TX_IDLE;
-                            end
-                        endcase
-                    end
-                end
-                default: tx_state <= TX_IDLE;
-            endcase
-        end
-    end
 
     // 5. 軌跡計算（含紅點軌跡紀錄）
     logic signed [10:0] ball_x, ball_y;
@@ -288,9 +169,9 @@ module top_pitch_vga (
         .clk_25m      (clk_25m),
         .rst          (rst),
         .frame_tick   (frame_tick),
-        .video_on     (video_on),
-        .px           (px),
-        .py           (py),
+        .video_on     (valid),
+        .px           (h_cnt),
+        .py           (v_cnt),
         .pitch_type   (pitch_type),
         .aim_x        (aim_x),
         .aim_y        (aim_y),
@@ -308,57 +189,167 @@ module top_pitch_vga (
         .strikes      (sb_strikes),
         .outs         (sb_outs),
         .bases        (sb_bases),
-        .vga_r        (vga_r),
-        .vga_g        (vga_g),
-        .vga_b        (vga_b)
+        .vgaRed       (vgaRed),
+        .vgaGreen     (vgaGreen),
+        .vgaBlue      (vgaBlue)
     );
-endmodule
 
-module vga_sync (
-    input  logic       clk_25m,
-    input  logic       rst,
-    output logic       hsync,
-    output logic       vsync,
-    output logic       video_on,
-    output logic [9:0] px,        // 0 ~ 639
-    output logic [9:0] py,        // 0 ~ 479
-    output logic       frame_tick // 每幀進入 blanking 時拉高 1 個 clock
-);
-    localparam H_DISPLAY = 640;
-    localparam H_FRONT   = 16;
-    localparam H_SYNC    = 96;
-    localparam H_BACK    = 48;
-    localparam H_TOTAL   = 800;
-
-    localparam V_DISPLAY = 480;
-    localparam V_FRONT   = 10;
-    localparam V_SYNC    = 2;
-    localparam V_BACK    = 33;
-    localparam V_TOTAL   = 525;
-
-    logic [9:0] h_cnt, v_cnt;
-
-    always_ff @(posedge clk_25m) begin
+    // pitch_start (25MHz -> 100MHz)
+    logic pitch_start_reg1, pitch_start_reg2, pitch_start_reg3, pitch_start_100m;
+    always_ff @(posedge clk) begin
         if (rst) begin
-            h_cnt <= 10'd0;
-            v_cnt <= 10'd0;
+            pitch_start_reg1 <= 1'b0;
+            pitch_start_reg2 <= 1'b0;
+            pitch_start_reg3 <= 1'b0;
         end else begin
-            if (h_cnt == H_TOTAL - 1) begin
-                h_cnt <= 10'd0;
-                if (v_cnt == V_TOTAL - 1)
-                    v_cnt <= 10'd0;
-                else
-                    v_cnt <= v_cnt + 10'd1;
-            end else begin
-                h_cnt <= h_cnt + 10'd1;
-            end
+            pitch_start_reg1 <= pitch_start;
+            pitch_start_reg2 <= pitch_start_reg1;
+            pitch_start_reg3 <= pitch_start_reg2;
+        end
+    end
+    assign pitch_start_100m = pitch_start_reg2 && !pitch_start_reg3;
+
+    typedef enum logic [1:0] {
+        SEND_IDLE  = 2'd0,
+        SEND_TYPE  = 2'd1,
+        SEND_AIM_X = 2'd2,
+        SEND_AIM_Y = 2'd3
+    } send_state_t;
+
+// Handshake 傳送狀態機（含 tx_busy_seen 保護與即時 LED 監控）
+    send_state_t send_state;
+    logic        tx_start;
+    logic [4:0]  tx_data;
+    logic        tx_busy;
+    logic        tx_sent;
+    logic        tx_busy_seen;
+
+    logic [1:0]  latched_type;
+    logic [4:0]  latched_x, latched_y;
+    logic [2:0]  tx_done_led;
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            send_state   <= SEND_IDLE;
+            tx_start     <= 1'b0;
+            tx_data      <= 5'd0;
+            tx_sent      <= 1'b0;
+            tx_busy_seen <= 1'b0;
+            tx_done_led  <= 3'b000;
+            latched_type <= 2'd0;
+            latched_x    <= 5'd16;
+            latched_y    <= 5'd16;
+        end else begin
+            tx_start <= 1'b0; // 預設 0，維持單拍脈衝
+
+            case (send_state)
+                SEND_IDLE: begin
+                    tx_sent      <= 1'b0;
+                    tx_busy_seen <= 1'b0;
+                    if (pitch_start_100m) begin
+                        latched_type <= pitch_type;
+                        latched_x    <= aim_x;
+                        latched_y    <= aim_y;
+                        tx_done_led  <= 3'b000;
+                        send_state   <= SEND_TYPE;
+                    end
+                end
+
+                SEND_TYPE: begin
+                    if (!tx_sent && !tx_busy) begin
+                        tx_data      <= {3'd0, latched_type};
+                        tx_start     <= 1'b1;
+                        tx_sent      <= 1'b1;
+                        tx_busy_seen <= 1'b0;
+                    end else if (tx_sent) begin
+                        if (tx_busy) tx_busy_seen <= 1'b1;
+                        if (tx_busy_seen && !tx_busy) begin
+                            tx_sent        <= 1'b0;
+                            tx_busy_seen   <= 1'b0;
+                            tx_done_led[0] <= 1'b1;
+                            send_state     <= SEND_AIM_X;
+                        end
+                    end
+                end
+
+                SEND_AIM_X: begin
+                    if (!tx_sent && !tx_busy) begin
+                        tx_data      <= latched_x;
+                        tx_start     <= 1'b1;
+                        tx_sent      <= 1'b1;
+                        tx_busy_seen <= 1'b0;
+                    end else if (tx_sent) begin
+                        if (tx_busy) tx_busy_seen <= 1'b1;
+                        if (tx_busy_seen && !tx_busy) begin
+                            tx_sent        <= 1'b0;
+                            tx_busy_seen   <= 1'b0;
+                            tx_done_led[1] <= 1'b1;
+                            send_state     <= SEND_AIM_Y;
+                        end
+                    end
+                end
+
+                SEND_AIM_Y: begin
+                    if (!tx_sent && !tx_busy) begin
+                        tx_data      <= latched_y;
+                        tx_start     <= 1'b1;
+                        tx_sent      <= 1'b1;
+                        tx_busy_seen <= 1'b0;
+                    end else if (tx_sent) begin
+                        if (tx_busy) tx_busy_seen <= 1'b1;
+                        if (tx_busy_seen && !tx_busy) begin
+                            tx_sent        <= 1'b0;
+                            tx_busy_seen   <= 1'b0;
+                            tx_done_led[2] <= 1'b1;
+                            send_state     <= SEND_IDLE;
+                        end
+                    end
+                end
+            endcase
         end
     end
 
-    assign hsync      = ~(h_cnt >= (H_DISPLAY + H_FRONT) && h_cnt < (H_DISPLAY + H_FRONT + H_SYNC));
-    assign vsync      = ~(v_cnt >= (V_DISPLAY + V_FRONT) && v_cnt < (V_DISPLAY + V_FRONT + V_SYNC));
-    assign video_on   = (h_cnt < H_DISPLAY) && (v_cnt < V_DISPLAY);
-    assign px         = h_cnt;
-    assign py         = v_cnt;
-    assign frame_tick = (h_cnt == 10'd0) && (v_cnt == V_DISPLAY);
+    // 即時監控：
+    // [15:12] 球種 | [11] 傳送中 | [10] tx_busy | [9] pmod_ack_in | [8] pmod_valid | [7:5] 完成燈 | [4:0] 投手狀態
+    logic       is_locked;
+    logic [1:0] disp_type;
+    logic [4:0] disp_x, disp_y;
+
+    assign is_locked = (pitch_state == 3'd2) || (pitch_state == 3'd3);
+    assign disp_type = is_locked ? latched_type : pitch_type;
+    assign disp_x    = is_locked ? latched_x    : aim_x;
+    assign disp_y    = is_locked ? latched_y    : aim_y;
+
+    // LED 配置：
+    // [15:14] pitch_type  (2-bit：00直球 / 01滑球 / 10指叉 / 11伸卡)
+    // [13:9]  aim_x       (5-bit：0~31，中心 16 = 10000)
+    // [8:4]   aim_y       (5-bit：0~31，中心 16 = 10000)
+    // [3]     傳送中      (send_state != SEND_IDLE)
+    // [2:0]   tx_done_led (3次傳送完成燈：001 -> 011 -> 111)
+    assign LED = {
+        disp_type,                 // LED[15:14]
+        disp_x,                    // LED[13:9]
+        disp_y,                    // LED[8:4]
+        (send_state != SEND_IDLE), // LED[3]
+        tx_done_led                // LED[2:0]
+    };
+
+    handshake #(
+        .WIDTH(6)
+    ) pitcher_handshake (
+        .clk           (clk),
+        .rst           (rst),
+        .tx_start      (tx_start),
+        .tx_data       (tx_data),
+        .tx_busy       (tx_busy),
+        .pmod_valid    (pmod_valid),
+        .pmod_tx_data  (pmod_tx_data),
+        .pmod_ack_in   (pmod_ack_in),
+        .rx_start      (),
+        .rx_data       (),
+        .pmod_valid_in (1'b0),
+        .pmod_rx_data  (5'd0),
+        .pmod_ack_out  ()
+    );
+
 endmodule

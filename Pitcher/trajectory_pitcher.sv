@@ -1,4 +1,4 @@
-module trajectory_test (
+module trajectory_pitcher (
     input  logic               clk,
     input  logic               rst,
     input  logic               frame_tick,
@@ -40,8 +40,6 @@ module trajectory_test (
     logic signed [10:0] break_x, break_y;
     logic signed [23:0] split_drop;
     logic signed [18:0] dx, dy;
-
-    integer i;
 
     always_comb begin
         // <<< 2 (乘以 4)，可投到好球帶外約 2~3 顆球的壞球範圍
@@ -89,7 +87,7 @@ module trajectory_test (
             pitch_done     <= 1'b0;
             cur_pitch_type <= PITCH_4SEAM;
             trail_valid    <= 16'd0;
-            for (i = 0; i < 16; i = i + 1) begin
+            for (integer i; = 0; i < 16; i = i + 1) begin
                 trail_x[i] <= 11'sd0;
                 trail_y[i] <= 11'sd0;
             end
