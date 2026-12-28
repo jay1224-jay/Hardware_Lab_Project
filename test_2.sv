@@ -247,7 +247,7 @@ module batter #(
                     next_away = away_score;
                     next_outs = sb_outs;
 
-                    if (renderer_hit_dir == 3'd1 || renderer_hit_dir == 3'd3) begin
+                    if (renderer_hit_dir == 3'd1 || renderer_hit_dir == 3'd2 || renderer_hit_dir == 3'd3) begin
                         if (sb_bases[2]) begin next_away = away_score + 4'd1; away_score <= next_away; end
                         sb_bases <= {sb_bases[1:0], 1'b1};
                     end else begin
@@ -343,8 +343,10 @@ module batter #(
         end
     end
 
+    logic jstk_reset;
+    assign jstk_reset = rst || (!in_title_screen && btnL_deb_one);
     joystick #(.ZONE_CENTER_X(314), .ZONE_CENTER_Y(255), .ZONE_SIZE(278), .MOTION_THRESHOLD(18'sd8192)) joystick_inst (
-        .clk(clk), .reset(rst), .miso(JSTK_MISO), .mosi(JSTK_MOSI), .sclk(JSTK_SCLK), .cs(JSTK_CS),
+        .clk(clk), .reset(jstk_reset), .miso(JSTK_MISO), .mosi(JSTK_MOSI), .sclk(JSTK_SCLK), .cs(JSTK_CS),
         .x_position(image_x), .y_position(image_y)
     );
 
@@ -506,7 +508,7 @@ module vga_render #(
 
     assign hit_dir_out = hit_direction; assign hit_type_out = hit_type;
     assign frame_end = valid && (h_cnt == CANVAS_W - 1) && (v_cnt == CANVAS_H - 1);
-    assign is_hit_result = (flight_direction == 3'd1) || (flight_direction == 3'd3);
+    assign is_hit_result = (flight_direction == 3'd1) || (flight_direction == 3'd2) || (flight_direction == 3'd3);
 
     function automatic logic [4:0] font_row(input logic [7:0] ch, input logic [2:0] row);
         case (ch)
@@ -625,7 +627,7 @@ module vga_render #(
         in_wall_zone = 1'b0; wall_zone_rgb = 12'h000;
         if (scene2 && valid && !game_over && canvas_y >= 9'd165 && canvas_y < 9'd235) begin
             in_wall_zone = 1'b1; zone_idx = canvas_x / 10'd128; zx = canvas_x % 10'd128; zy = canvas_y - 9'd165;
-            is_hit_zone = (zone_idx == 3'd1) || (zone_idx == 3'd3);
+            is_hit_zone = (zone_idx == 3'd1) || (zone_idx == 3'd2) || (zone_idx == 3'd3);
             wall_zone_rgb = (zx < 10'd2 || zx >= 10'd126 || zy < 10'd2 || zy >= 10'd68) ? 12'hFFF : (is_hit_zone ? 12'h162 : 12'h811);
             if (zx >= 10'd28 && zx < 10'd100 && zy >= 10'd21 && zy < 10'd49) begin
                 c_idx = (zx - 10'd28) / 10'd24; c_col = ((zx - 10'd28) % 10'd24) >> 2; c_row = (zy - 10'd21) >> 2;

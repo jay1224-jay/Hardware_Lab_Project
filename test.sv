@@ -135,7 +135,7 @@ module top_pitch_vga (
                         fb_type = fb_data_clk[4:3]; fb_dir = fb_data_clk[2:0];
                         hit_anim_active <= 1'b1; hit_anim_cnt <= 7'd0; hit_anim_dir <= fb_dir; hit_anim_type <= fb_type;
                         hit_result_show <= 1'b1; sb_balls <= 2'd0; sb_strikes <= 2'd0;
-                        if (fb_dir == 3'd1 || fb_dir == 3'd3) begin
+                        if (fb_dir == 3'd1 || fb_dir == 3'd2 || fb_dir == 3'd3) begin
                             hit_result_is_hit <= 1'b1;
                             if (sb_bases[2]) begin next_away = away_score + 4'd1; away_score <= next_away; end
                             sb_bases <= {sb_bases[1:0], 1'b1};
