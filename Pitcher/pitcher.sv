@@ -1,120 +1,92 @@
 module pitcher (
-    input  logic        clk,
-    input  logic        rst,
-    input  logic        tick_60hz,
-
-    input  logic        up,
-    input  logic        down,
-    input  logic        left,
-    input  logic        right,    
-    input  logic        btn_confirm, // btnR：確定球路、確定投球位置
-    input  logic        btn_cancel,  // btnL：取消重選
-
-    input  logic        pitch_done,
-
-    output logic [1:0]  pitch_type,
-    output logic [4:0]  aim_x,
-    output logic [4:0]  aim_y,
-    output logic        pitch_start,
-    output logic [2:0]  state_out,
-    output logic [15:0] LED
+    input  logic       clk_25m, 
+    input  logic       rst, 
+    input  logic       tick_60hz,
+    //joystick 
+    input  logic       up, 
+    input  logic       down, 
+    input  logic       left, 
+    input  logic       right,
+    //buttons
+    input  logic       btn_confirm, 
+    input  logic       btn_cancel, 
+    
+    input  logic       pitch_done, 
+    input  logic       next_pitch_pulse,
+    output logic [1:0] pitch_type, 
+    output logic [4:0] aim_x, 
+    output logic [4:0] aim_y,
+    output logic       pitch_start, 
+    output logic [2:0] state_out
 );
-    localparam logic [2:0] STATE_TYPE    = 3'd0;
-    localparam logic [2:0] STATE_AIM     = 3'd1;
-    localparam logic [2:0] STATE_SEND    = 3'd2;
-    localparam logic [2:0] STATE_WAIT    = 3'd3;
-    localparam logic [2:0] STATE_CONFIRM = 3'd4;
+    typedef enum logic [2:0] {
+        STATE_TYPE, 
+        STATE_AIM, 
+        STATE_SEND, 
+        STATE_WAIT, 
+        STATE_CONFIRM, 
+        STATE_WAIT_NEXT
+    }state_t;
 
-    localparam logic [1:0] PITCH_4SEAM  = 2'd0;
-    localparam logic [1:0] PITCH_CURVE  = 2'd1;
-    localparam logic [1:0] PITCH_SPLIT  = 2'd2;
-    localparam logic [1:0] PITCH_SINKER = 2'd3;
-
-    logic [2:0] state;
-    logic       done_seen;
+    state_t state; 
     logic [2:0] aim_div;
 
-    always_ff @(posedge clk) begin
-        if (rst) begin
-            LED         <= 16'd0;
-            state       <= STATE_TYPE;
-            pitch_type  <= PITCH_4SEAM;
-            aim_x       <= 5'd16;
-            aim_y       <= 5'd16;
-            pitch_start <= 1'b0;
-            done_seen   <= 1'b0;
-            aim_div     <= 3'd0;
+    always_ff @(posedge clk_25m) begin
+        if (rst) begin  
+            state <= STATE_TYPE; 
+            pitch_type <= 2'd0; 
+            aim_x <= 5'd16; 
+            aim_y <= 5'd16; 
+            pitch_start <= 1'b0; 
+            aim_div <= 3'd0; 
         end else begin
             pitch_start <= 1'b0;
-
             case (state)
                 STATE_TYPE: begin
-                    done_seen <= 1'b0;
-                    aim_div   <= 3'd0;
-
-                    if (up) begin
-                        pitch_type <= PITCH_4SEAM;
-                        state      <= STATE_CONFIRM;
-                    end else if (left) begin
-                        pitch_type <= PITCH_CURVE;
-                        state      <= STATE_CONFIRM;
-                    end else if (down) begin
-                        pitch_type <= PITCH_SPLIT;
-                        state      <= STATE_CONFIRM;
-                    end else if (right) begin
-                        pitch_type <= PITCH_SINKER;
-                        state      <= STATE_CONFIRM;
+                    aim_div <= 3'd0;
+                    if (up) begin 
+                        pitch_type <= 2'd0; 
+                        state <= STATE_CONFIRM; 
+                    end else if (left) begin 
+                        pitch_type <= 2'd1; 
+                        state <= STATE_CONFIRM; 
+                    end else if (down) begin 
+                        pitch_type <= 2'd2; 
+                        state <= STATE_CONFIRM; 
+                    end
+                    else if (right) begin 
+                        pitch_type <= 2'd3; 
+                        state <= STATE_CONFIRM; 
                     end
                 end
-
                 STATE_CONFIRM: begin
-                    if (btn_confirm) begin
-                        aim_x <= 5'd16;
-                        aim_y <= 5'd16;
-                        state <= STATE_AIM;
-                    end else if (btn_cancel) begin
-                        state      <= STATE_TYPE;
-                    end
+                    if (btn_confirm) begin 
+                        aim_x <= 5'd16; 
+                        aim_y <= 5'd16; 
+                        state <= STATE_AIM; 
+                    end else if (btn_cancel) state <= STATE_TYPE;
                 end
-
                 STATE_AIM: begin
                     if (tick_60hz) begin
                         if (aim_div == 3'd5) begin
                             aim_div <= 3'd0;
-                            if (up    && aim_y > 5'd0)  aim_y <= aim_y - 5'd1;
-                            if (down  && aim_y < 5'd31) aim_y <= aim_y + 5'd1;
-                            if (left  && aim_x > 5'd0)  aim_x <= aim_x - 5'd1;
+                            if (up && aim_y > 5'd0) aim_y <= aim_y - 5'd1;
+                            if (down && aim_y < 5'd31) aim_y <= aim_y + 5'd1;
+                            if (left && aim_x > 5'd0) aim_x <= aim_x - 5'd1;
                             if (right && aim_x < 5'd31) aim_x <= aim_x + 5'd1;
-                        end else begin
-                            aim_div <= aim_div + 3'd1;
-                        end
+                        end else aim_div <= aim_div + 3'd1;
                     end
-
-                    if (btn_confirm) begin
-                        state <= STATE_SEND;
-                    end
+                    if (btn_confirm) state <= STATE_SEND;
                 end
-
-                STATE_SEND: begin
-                    pitch_start <= 1'b1;
-                    done_seen   <= 1'b0;
-                    state       <= STATE_WAIT;
+                STATE_SEND: begin 
+                    pitch_start <= 1'b1; 
+                    state <= STATE_WAIT; 
                 end
-
-                STATE_WAIT: begin
-                    if (pitch_done) begin
-                        done_seen <= 1'b1;
-                    end
-                    if (done_seen || pitch_done) begin
-                        done_seen <= 1'b0;
-                        state     <= STATE_TYPE;
-                    end
-                end
-
+                STATE_WAIT: if (pitch_done) state <= STATE_WAIT_NEXT;
+                STATE_WAIT_NEXT: if (next_pitch_pulse) state <= STATE_TYPE;
                 default: state <= STATE_TYPE;
             endcase
         end
     end
-
     assign state_out = state;
 endmodule
