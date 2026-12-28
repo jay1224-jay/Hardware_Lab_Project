@@ -1,0 +1,10 @@
+memory_initialization_radix=16;
+memory_initialization_vector=
+CCA,
+794,
+A74,
+A64,
+333,
+132,
+112,
+11;

@@ -17,6 +17,8 @@ module vga_render #(
     input  logic [10:0] pitch_time_ms,
     input  logic [8:0]  image_x,
     input  logic [7:0]  image_y,
+    input  logic [4:0]  aim_x,
+    input  logic [4:0]  aim_y,
     input  logic        scene2,
     input  logic        debug_mode,
     input  logic        swing_pulse,
@@ -71,6 +73,8 @@ module vga_render #(
     logic [7:0] ball_radius_squared;
     logic [9:0] debug_marker_inner_radius;
     logic [9:0] debug_marker_outer_radius;
+    logic [9:0] aim_marker_x;
+    logic [8:0] aim_marker_y;
     logic [17:0] flight_x_product;
     logic signed [19:0] flight_y_product;
     logic [11:0] ball_shrink_product;
@@ -93,6 +97,7 @@ module vga_render #(
     logic in_debug_hittable_region;
     logic in_debug_hittable_outline;
     logic in_debug_ball_marker;
+    logic in_debug_aim_marker;
     logic in_debug_ball_red;
     logic in_debug_path_trace;
     logic zone_border;
@@ -107,6 +112,7 @@ module vga_render #(
     logic debug_hittable_q;
     logic debug_hittable_outline_q;
     logic debug_ball_marker_q;
+    logic debug_aim_marker_q;
     logic debug_ball_red_q;
     logic debug_path_trace_q;
     logic frame_end;
@@ -174,6 +180,19 @@ module vga_render #(
              (canvas_x >= ZONE_CENTER_X + ZONE_SIZE / 2 - ZONE_BORDER) ||
              (canvas_y < ZONE_CENTER_Y - ZONE_SIZE / 2 + ZONE_BORDER) ||
              (canvas_y >= ZONE_CENTER_Y + ZONE_SIZE / 2 - ZONE_BORDER));
+                aim_marker_x = ZONE_CENTER_X - ZONE_SIZE / 2 +
+                                             (({5'd0, aim_x} * (ZONE_SIZE - 1)) / 31);
+                aim_marker_y = ZONE_CENTER_Y - ZONE_SIZE / 2 +
+                                             (({5'd0, aim_y} * (ZONE_SIZE - 1)) / 31);
+                in_debug_aim_marker = debug_mode && !scene2 && valid &&
+                                                            (canvas_x >= aim_marker_x - 10'd4) &&
+                                                            (canvas_x <= aim_marker_x + 10'd4) &&
+                                                            (canvas_y >= aim_marker_y - 9'd4) &&
+                                                            (canvas_y <= aim_marker_y + 9'd4) &&
+                                                            (((canvas_x >= aim_marker_x - 10'd1) &&
+                                                                (canvas_x <= aim_marker_x + 10'd1)) ||
+                                                             ((canvas_y >= aim_marker_y - 9'd1) &&
+                                                                (canvas_y <= aim_marker_y + 9'd1)));
         ball_curve_product = {8'd0, ball_progress} *
                              {8'd0, (8'd255 - ball_progress)};
         ball_shrink_product = {4'd0, ball_progress} * 4'd9;
@@ -389,6 +408,7 @@ module vga_render #(
             debug_hittable_q <= 1'b0;
             debug_hittable_outline_q <= 1'b0;
             debug_ball_marker_q <= 1'b0;
+            debug_aim_marker_q <= 1'b0;
             debug_ball_red_q <= 1'b0;
             debug_path_trace_q <= 1'b0;
         end else begin
@@ -402,6 +422,7 @@ module vga_render #(
             debug_hittable_q <= in_debug_hittable_region;
             debug_hittable_outline_q <= in_debug_hittable_outline;
             debug_ball_marker_q <= in_debug_ball_marker;
+            debug_aim_marker_q <= in_debug_aim_marker;
             debug_ball_red_q <= in_debug_ball_red;
             debug_path_trace_q <= in_debug_path_trace;
         end
@@ -487,6 +508,12 @@ module vga_render #(
 
         if (debug_ball_marker_q) begin
             vga_r = 4'h0;
+            vga_g = 4'hF;
+            vga_b = 4'h0;
+        end
+
+        if (debug_aim_marker_q) begin
+            vga_r = 4'hF;
             vga_g = 4'hF;
             vga_b = 4'h0;
         end

@@ -10,6 +10,10 @@ module top_pitch_vga (
     output logic        JSTK_SCLK,
     output logic        JSTK_CS,
 
+    output logic [5:0]  pmod_tx_data,
+    output logic        pmod_valid_out,
+    input  logic        pmod_ack_in,
+
     output logic [15:0] LED,
 
     output logic        hsync,
@@ -147,6 +151,19 @@ module top_pitch_vga (
     logic       pitch_start, pitch_done;
     logic [2:0] pitch_state;
 
+    logic [5:0] tx_data;
+    logic       tx_start;
+    logic       tx_busy;
+    logic [1:0] tx_field;
+    logic [1:0] tx_state;
+    logic       rx_start_unused;
+    logic [5:0] rx_data_unused;
+    logic       ack_unused;
+
+    localparam logic [1:0] TX_IDLE      = 2'd0;
+    localparam logic [1:0] TX_WAIT_BUSY = 2'd1;
+    localparam logic [1:0] TX_WAIT_DONE = 2'd2;
+
     pitcher_test u_pitcher (
         .clk         (clk_25m),
         .rst         (rst),
@@ -166,6 +183,72 @@ module top_pitch_vga (
         .state_out   (pitch_state),
         .LED         (LED)
     );
+
+    // Send one 6-bit field per REQ/ACK transaction: aim_x, aim_y, pitch_type.
+    handshake #(
+        .WIDTH(6)
+    ) pitcher_handshake (
+        .clk(clk_25m),
+        .rst(rst),
+        .tx_start(tx_start),
+        .tx_data(tx_data),
+        .tx_busy(tx_busy),
+        .pmod_valid(pmod_valid_out),
+        .pmod_rx_data(pmod_tx_data),
+        .pmod_ack_in(pmod_ack_in),
+        .rx_start(rx_start_unused),
+        .rx_data(rx_data_unused),
+        .pmod_valid_in(1'b0),
+        .pmod_tx_data(6'd0),
+        .pmod_ack_out(ack_unused)
+    );
+
+    always_ff @(posedge clk_25m) begin
+        if (rst) begin
+            tx_data  <= 6'd0;
+            tx_start <= 1'b0;
+            tx_field <= 2'd0;
+            tx_state <= TX_IDLE;
+        end else begin
+            tx_start <= 1'b0;
+            case (tx_state)
+                TX_IDLE: begin
+                    if (pitch_start) begin
+                        tx_field <= 2'd0;
+                        tx_data  <= {1'b0, aim_x};
+                        tx_start <= 1'b1;
+                        tx_state <= TX_WAIT_BUSY;
+                    end
+                end
+                TX_WAIT_BUSY: begin
+                    if (tx_busy)
+                        tx_state <= TX_WAIT_DONE;
+                end
+                TX_WAIT_DONE: begin
+                    if (!tx_busy) begin
+                        case (tx_field)
+                            2'd0: begin
+                                tx_field <= 2'd1;
+                                tx_data  <= {1'b0, aim_y};
+                                tx_start <= 1'b1;
+                                tx_state <= TX_WAIT_BUSY;
+                            end
+                            2'd1: begin
+                                tx_field <= 2'd2;
+                                tx_data  <= {4'd0, pitch_type};
+                                tx_start <= 1'b1;
+                                tx_state <= TX_WAIT_BUSY;
+                            end
+                            default: begin
+                                tx_state <= TX_IDLE;
+                            end
+                        endcase
+                    end
+                end
+                default: tx_state <= TX_IDLE;
+            endcase
+        end
+    end
 
     // 5. 軌跡計算（含紅點軌跡紀錄）
     logic signed [10:0] ball_x, ball_y;
