@@ -9,14 +9,14 @@ module handshake #(
     output logic             tx_busy,
     //transmit data to other
     output logic             pmod_valid,
-    output logic [WIDTH-1:0] pmod_rx_data,
+    output logic [WIDTH-1:0] pmod_tx_data,
     input  logic             pmod_ack_in,
     //data to self
     output logic             rx_start,
     output logic [WIDTH-1:0] rx_data, 
     //receive data from other
     input  logic             pmod_valid_in,
-    input  logic [WIDTH-1:0] pmod_tx_data,
+    input  logic [WIDTH-1:0] pmod_rx_data,
     output logic             pmod_ack_out
 );
     logic pmod_ack_in_sync, pmod_valid_in_sync;
@@ -33,7 +33,7 @@ module handshake #(
     always_ff @(posedge clk) begin
         if (rst) begin
             pmod_valid   <= 0;
-            pmod_rx_data <= 0;
+            pmod_tx_data <= 0;
             tx_state     <= TX_IDLE;
         end else begin
             case(tx_state)
@@ -41,7 +41,7 @@ module handshake #(
                     pmod_valid <= 0;
                     if (tx_start && ~pmod_ack_in_sync) begin
                         pmod_valid   <= 1;
-                        pmod_rx_data <= tx_data;
+                        pmod_tx_data <= tx_data;
                         tx_state     <= TX_WAIT_ACK;
                     end
                 end
@@ -76,7 +76,7 @@ module handshake #(
                     pmod_ack_out <= 0;
                     if (pmod_valid_in_sync) begin
                         rx_start     <= 1;
-                        rx_data      <= pmod_tx_data;
+                        rx_data      <= pmod_rx_data;
                         pmod_ack_out <= 1;
                         rx_state     <= RX_HOLD_ACK;
                     end
