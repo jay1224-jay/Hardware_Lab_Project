@@ -4,16 +4,39 @@ module vga_render #(
         12'h853, 12'hA64, 12'h784, 12'hB74, 12'hC75, 12'h794, 12'h9A6, 12'hEED
     }
 ) (
-    input logic pclk, input logic reset, input logic valid, input logic [9:0] h_cnt, input logic [9:0] v_cnt,
-    input logic [9:0] ball_x, input logic [9:0] ball_y, input logic [10:0] pitch_time_ms,
-    input logic [8:0] image_x, input logic [7:0] image_y, input logic [4:0] aim_x, input logic [4:0] aim_y,
-    input logic scene2, input logic debug_mode, input logic swing_pulse, input logic bat_hollow,
-    input logic [3:0] away_score, input logic [3:0] home_score,
-    input logic [1:0] balls, input logic [1:0] strikes, input logic [1:0] outs, input logic [2:0] bases,
-    input logic in_title_screen, input logic game_over, input logic [1:0] game_result,
+    input logic pclk, 
+    input logic reset, 
+    input logic valid, 
+    input logic [9:0] h_cnt, 
+    input logic [9:0] v_cnt,
+    input logic [9:0] ball_x, 
+    input logic [9:0] ball_y, 
+    input logic [10:0] pitch_time_ms,
+    input logic [8:0] image_x, 
+    input logic [7:0] image_y, 
+    input logic [4:0] aim_x, 
+    input logic [4:0] aim_y,
+    input logic scene2, 
+    input logic debug_mode, 
+    input logic swing_pulse, 
+    input logic bat_hollow,
+    input logic [3:0] away_score, 
+    input logic [3:0] home_score,
+    input logic [1:0] balls, 
+    input logic [1:0] strikes, 
+    input logic [1:0] outs, 
+    input logic [2:0] bases,
+    input logic in_title_screen, 
+    input logic game_over, 
+    input logic [1:0] game_result,
     input logic show_btnL_prompt,
-    output logic hit_pulse, output logic miss_pulse, output logic [2:0] hit_dir_out, output logic [1:0] hit_type_out,
-    output logic [3:0] vga_r, output logic [3:0] vga_g, output logic [3:0] vga_b
+    output logic hit_pulse, 
+    output logic miss_pulse, 
+    output logic [2:0] hit_dir_out, 
+    output logic [1:0] hit_type_out,
+    output logic [3:0] vga_r, 
+    output logic [3:0] vga_g, 
+    output logic [3:0] vga_b
 );
     localparam integer CANVAS_W = 640, CANVAS_H = 480, HIT_IMAGE_W = 200, HIT_IMAGE_H = 150, IMAGE_W = 150, BAT_BITMAP_H = 15;
     localparam integer IMAGE_H = (BAT_BITMAP_H * 5 + 3) / 4, HITTABLE_PERCENT = 60, HITTABLE_WIDTH = (IMAGE_W * HITTABLE_PERCENT) / 100;

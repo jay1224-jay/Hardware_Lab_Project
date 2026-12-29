@@ -1,93 +1,110 @@
-module trajectory_batter (
-    input logic                clk_25m, 
-    input logic                rst, 
-    input logic                tick_60hz, 
-    input logic                pitch_start, 
-    input logic                pitch_reset,
-    input logic         [1:0]  pitch_type, 
-    input logic         [4:0]  aim_x, 
-    input logic         [4:0]  aim_y,
-
+module trajectory_batter #(
+    parameter integer ZONE_CENTER_X = 314, 
+    parameter integer ZONE_CENTER_Y = 255,
+    parameter integer PITCH_START_X = 300, 
+    parameter integer PITCH_START_Y = 152,
+    parameter integer PITCH_DELAY_FRAMES = 180, 
+    parameter integer PITCH_TRAVEL_FRAMES = 64
+) (
+    input logic clk, 
+    input logic rst, 
+    input logic frame_tick, 
+    input logic pitch_start, 
+    input logic pitch_reset,
+    input logic [1:0] pitch_type, 
+    input logic [4:0] aim_x, 
+    input logic [4:0] aim_y,
     output logic signed [10:0] ball_x, 
     output logic signed [10:0] ball_y, 
-    output logic        [4:0]  ball_r,
-    output logic               pitch_active, 
-    output logic               pitch_done
-);  
-    parameter integer PITCH_FRAMES = 64; 
-    parameter signed [10:0] PITCH_START_X = 11'sd300, PITCH_START_Y = 11'sd152;
-    localparam signed [10:0] ZONE_CX = 11'sd314, ZONE_CY = 11'sd255;
-
-    logic [6:0] frame_cnt; 
+    output logic [4:0] ball_r,
+    output logic pitch_active, 
+    output logic pitch_done
+);
+    logic [7:0] delay_cnt; 
+    logic [6:0] pitch_progress; 
+    logic waiting_delay; 
     logic [1:0] cur_pitch_type; 
     logic [4:0] cur_aim_x, cur_aim_y;
-    logic signed [10:0] target_x, target_y, break_x, break_y;
+    logic signed [10:0] pitch_target_x, pitch_target_y, pitch_break_x, pitch_break_y;
     logic signed [23:0] split_drop; 
-    logic signed [18:0] dx, dy, delta_x, delta_y, progress_wide;
+    logic signed [18:0] pitch_dx, pitch_dy, pitch_delta_x, pitch_delta_y, progress_wide;
 
     always_comb begin
-        target_x = $signed(ZONE_CX) - (($signed({1'b0, cur_aim_x}) - 11'sd16) <<< 3);
-        target_y = $signed(ZONE_CY) + (($signed({1'b0, cur_aim_y}) - 11'sd16) <<< 3);
-        split_drop = $signed({1'b0, frame_cnt}) * $signed({1'b0, frame_cnt}) * $signed(7'd64 - frame_cnt);
+        pitch_target_x = $signed(ZONE_CENTER_X) - (($signed({1'b0, cur_aim_x}) - 11'sd16) <<< 3);
+        pitch_target_y = $signed(ZONE_CENTER_Y) + (($signed({1'b0, cur_aim_y}) - 11'sd16) <<< 3);
+        split_drop = $signed({1'b0, pitch_progress}) * $signed({1'b0, pitch_progress}) * $signed(7'd64 - pitch_progress);
         case (cur_pitch_type)
             2'd1: begin 
-                break_x = -(split_drop >>> 9); 
-                break_y = -(split_drop >>> 10); 
+                pitch_break_x = -(split_drop >>> 9); 
+                pitch_break_y = -(split_drop >>> 10); 
             end
             2'd2: begin 
-                break_x = 11'sd0; 
-                break_y = -(split_drop >>> 9); 
+                pitch_break_x = 11'sd0; 
+                pitch_break_y = -(split_drop >>> 9); 
             end
             2'd3: begin 
-                break_x = (split_drop >>> 9); 
-                break_y = -(split_drop >>> 10); 
+                pitch_break_x =  (split_drop >>> 9); 
+                pitch_break_y = -(split_drop >>> 10); 
             end
             default: begin 
-                break_x = 11'sd0; 
-                break_y = 11'sd0; 
+                pitch_break_x = 11'sd0; 
+                pitch_break_y = 11'sd0; 
             end
         endcase
-        delta_x = target_x - $signed(PITCH_START_X); 
-        delta_y = target_y - $signed(PITCH_START_Y);
-        progress_wide = $signed({12'd0, frame_cnt});
-        dx = (delta_x * progress_wide) >>> 6; 
-        dy = (delta_y * progress_wide) >>> 6;
+        pitch_delta_x = pitch_target_x - $signed(PITCH_START_X); 
+        pitch_delta_y = pitch_target_y - $signed(PITCH_START_Y);
+        progress_wide = $signed({12'd0, pitch_progress});
+        pitch_dx = (pitch_delta_x * progress_wide) >>> 6; 
+        pitch_dy = (pitch_delta_y * progress_wide) >>> 6;
     end
 
-    always_ff @(posedge clk_25m) begin
+    always_ff @(posedge clk) begin
         if (rst || pitch_reset) begin
-            frame_cnt <= 7'd0; 
+            delay_cnt <= 8'd0; 
+            pitch_progress <= 7'd0; 
+            waiting_delay <= 1'b0; 
             pitch_active <= 1'b0; 
             pitch_done <= 1'b0;
             cur_pitch_type <= 2'd0; 
             cur_aim_x <= 5'd16; 
             cur_aim_y <= 5'd16; 
-            ball_x <= PITCH_START_X; 
-            ball_y <= PITCH_START_Y; 
+            ball_x <= $signed(PITCH_START_X); 
+            ball_y <= $signed(PITCH_START_Y); 
             ball_r <= 5'd6;
         end else begin
             pitch_done <= 1'b0;
-            if (pitch_start && !pitch_active) begin
+            if (pitch_start && !waiting_delay && !pitch_active) begin
                 cur_pitch_type <= pitch_type; 
                 cur_aim_x <= aim_x; 
                 cur_aim_y <= aim_y; 
-                frame_cnt <= 7'd1;
-                ball_x <= PITCH_START_X; 
-                ball_y <= PITCH_START_Y; 
+                delay_cnt <= 8'd0; 
+                pitch_progress <= 7'd0;
+                ball_x <= $signed(PITCH_START_X); 
+                ball_y <= $signed(PITCH_START_Y); 
                 ball_r <= 5'd6;
-                pitch_active <= 1'b1;
-            end else if (pitch_active && tick_60hz) begin
-                if (frame_cnt < PITCH_FRAMES) begin
-                    frame_cnt <= frame_cnt + 7'd1;
-                    ball_x <= PITCH_START_X + dx[10:0] + break_x;
-                    ball_y <= PITCH_START_Y + dy[10:0] + break_y;
-                    ball_r <= 5'd6 + (frame_cnt >> 3);
-                end else begin 
-                    ball_x <= target_x; 
-                    ball_y <= target_y; 
-                    ball_r <= 5'd14; 
-                    pitch_active <= 1'b0; 
-                    pitch_done <= 1'b1; 
+                waiting_delay <= (PITCH_DELAY_FRAMES > 0); 
+                pitch_active <= (PITCH_DELAY_FRAMES == 0);
+            end else if (frame_tick) begin
+                if (waiting_delay) begin
+                    if (delay_cnt < PITCH_DELAY_FRAMES - 1) delay_cnt <= delay_cnt + 8'd1;
+                    else begin 
+                        waiting_delay <= 1'b0; 
+                        pitch_active <= 1'b1; 
+                        pitch_progress <= 7'd1; 
+                    end
+                end else if (pitch_active) begin
+                    if (pitch_progress < PITCH_TRAVEL_FRAMES) begin
+                        pitch_progress <= pitch_progress + 7'd1;
+                        ball_x <= $signed(PITCH_START_X) + pitch_dx[10:0] + pitch_break_x;
+                        ball_y <= $signed(PITCH_START_Y) + pitch_dy[10:0] + pitch_break_y;
+                        ball_r <= 5'd6 + (pitch_progress >> 3);
+                    end else begin 
+                        ball_x <= pitch_target_x; 
+                        ball_y <= pitch_target_y; 
+                        ball_r <= 5'd14; 
+                        pitch_active <= 1'b0; 
+                        pitch_done <= 1'b1; 
+                    end
                 end
             end
         end
