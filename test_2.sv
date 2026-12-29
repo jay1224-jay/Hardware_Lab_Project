@@ -100,8 +100,13 @@ module batter #(
     );
 
     always_ff @(posedge clk) begin
-        if (rst) begin link_packet_clk <= 6'd0; link_packet_toggle <= 1'b0; end
-        else if (link_rx_start) begin link_packet_clk <= link_rx_data; link_packet_toggle <= ~link_packet_toggle; end
+        if (rst) begin 
+            link_packet_clk <= 6'd0; 
+            link_packet_toggle <= 1'b0; 
+        end else if (link_rx_start) begin 
+            link_packet_clk <= link_rx_data; 
+            link_packet_toggle <= ~link_packet_toggle; 
+        end
     end
 
     // 25MHz：打擊結果 / 準備 / 下一球 回傳
@@ -130,8 +135,11 @@ module batter #(
 
     always_ff @(posedge clk) begin
         if (rst) begin
-            fb_toggle_meta <= 1'b0; fb_toggle_sync <= 1'b0; fb_toggle_seen <= 1'b0;
-            fb_tx_start <= 1'b0; fb_tx_data <= 6'd0;
+            fb_toggle_meta <= 1'b0; 
+            fb_toggle_sync <= 1'b0; 
+            fb_toggle_seen <= 1'b0;
+            fb_tx_start <= 1'b0; 
+            fb_tx_data <= 6'd0;
         end else begin
             fb_tx_start <= 1'b0;
             fb_toggle_meta <= fb_toggle_pclk;
@@ -150,13 +158,33 @@ module batter #(
         logic [1:0] next_outs;
 
         if (rst) begin
-            packet_toggle_meta <= 1'b0; packet_toggle_sync <= 1'b0; packet_toggle_seen <= 1'b0;
-            received_aim_x <= 5'd16; received_aim_y <= 5'd16; received_pitch_type <= 2'd0;
-            received_pitch_time_ms <= 11'd0; rx_field <= 2'd0; packet_active <= 1'b0; live_pitch_start <= 1'b0;
-            away_score <= 4'd2; home_score <= 4'd3; sb_balls <= 2'd0; sb_strikes <= 2'd0; sb_outs <= 2'd0; sb_bases <= 3'b000;
-            swung_this_pitch <= 1'b0; game_over <= 1'b0; game_over_pending <= 1'b0; game_over_cnt <= 7'd0; game_result <= 2'd0;
-            in_title_screen <= 1'b1; batter_ready <= 1'b0; pitcher_ready <= 1'b0;
-            wait_btnL_prompt <= 1'b0; prompt_blink_cnt <= 5'd0; prompt_blink_on <= 1'b0;
+            packet_toggle_meta <= 1'b0; 
+            packet_toggle_sync <= 1'b0; 
+            packet_toggle_seen <= 1'b0;
+            received_aim_x <= 5'd16; 
+            received_aim_y <= 5'd16; 
+            received_pitch_type <= 2'd0;
+            received_pitch_time_ms <= 11'd0; 
+            rx_field <= 2'd0; 
+            packet_active <= 1'b0; 
+            live_pitch_start <= 1'b0;
+            away_score <= 4'd2; 
+            home_score <= 4'd3; 
+            sb_balls <= 2'd0; 
+            sb_strikes <= 2'd0; 
+            sb_outs <= 2'd0; 
+            sb_bases <= 3'b000;
+            swung_this_pitch <= 1'b0; 
+            game_over <= 1'b0; 
+            game_over_pending <= 1'b0; 
+            game_over_cnt <= 7'd0; 
+            game_result <= 2'd0;
+            in_title_screen <= 1'b1; 
+            batter_ready <= 1'b0; 
+            pitcher_ready <= 1'b0;
+            wait_btnL_prompt <= 1'b0; 
+            prompt_blink_cnt <= 5'd0; 
+            prompt_blink_on <= 1'b0;
         end else begin
             live_pitch_start   <= 1'b0;
             packet_toggle_meta <= link_packet_toggle;
@@ -196,8 +224,14 @@ module batter #(
                 if (packet_event) begin
                     packet_toggle_seen <= packet_toggle_sync;
                     case (rx_field)
-                        2'd0: begin received_pitch_type <= link_packet_clk[1:0]; rx_field <= 2'd1; end
-                        2'd1: begin received_aim_x <= link_packet_clk[4:0]; rx_field <= 2'd2; end
+                        2'd0: begin 
+                            received_pitch_type <= link_packet_clk[1:0]; 
+                            rx_field <= 2'd1; 
+                        end
+                        2'd1: begin 
+                            received_aim_x <= link_packet_clk[4:0]; 
+                            rx_field <= 2'd2; 
+                        end
                         default: begin
                             received_aim_y <= link_packet_clk[4:0];
                             received_pitch_time_ms <= 11'd0;
@@ -219,14 +253,25 @@ module batter #(
 
                     if (swung_this_pitch || is_strike_zone) begin
                         if (sb_strikes == 2'd2) begin
-                            sb_strikes <= 2'd0; sb_balls <= 2'd0;
-                            if (sb_outs == 2'd2) begin next_outs = 2'd3; sb_outs <= 2'd3; end
-                            else begin next_outs = sb_outs + 2'd1; sb_outs <= next_outs; end
+                            sb_strikes <= 2'd0; 
+                            sb_balls <= 2'd0;
+                            if (sb_outs == 2'd2) begin 
+                                next_outs = 2'd3; 
+                                sb_outs <= 2'd3; 
+                            end else begin 
+                                next_outs = sb_outs + 2'd1; 
+                                sb_outs <= next_outs; 
+                            end
                         end else sb_strikes <= sb_strikes + 2'd1;
                     end else begin
                         if (sb_balls == 2'd3) begin
-                            sb_balls <= 2'd0; sb_strikes <= 2'd0;
-                            if (sb_bases == 3'b111) begin next_away = away_score + 4'd1; away_score <= next_away; sb_bases <= 3'b111; end
+                            sb_balls <= 2'd0; 
+                            sb_strikes <= 2'd0;
+                            if (sb_bases == 3'b111) begin 
+                                next_away = away_score + 4'd1; 
+                                away_score <= next_away; 
+                                sb_bases <= 3'b111; 
+                            end
                             else if (sb_bases[1:0] == 2'b11) sb_bases <= 3'b111;
                             else if (sb_bases[0]) sb_bases <= {sb_bases[2], 2'b11};
                             else sb_bases <= {sb_bases[2:1], 1'b1};
@@ -234,9 +279,13 @@ module batter #(
                     end
 
                     if (next_away > home_score) begin
-                        game_over_pending <= 1'b1; game_over_cnt <= 7'd0; game_result <= 2'd1;
+                        game_over_pending <= 1'b1; 
+                        game_over_cnt <= 7'd0; 
+                        game_result <= 2'd1;
                     end else if (next_outs == 2'd3) begin
-                        game_over_pending <= 1'b1; game_over_cnt <= 7'd0; game_result <= (next_away == home_score) ? 2'd3 : 2'd2;
+                        game_over_pending <= 1'b1; 
+                        game_over_cnt <= 7'd0; 
+                        game_result <= (next_away == home_score) ? 2'd3 : 2'd2;
                     end
                     swung_this_pitch <= 1'b0;
                 end else if (renderer_hit) begin
@@ -248,17 +297,29 @@ module batter #(
                     next_outs = sb_outs;
 
                     if (renderer_hit_dir == 3'd1 || renderer_hit_dir == 3'd2 || renderer_hit_dir == 3'd3) begin
-                        if (sb_bases[2]) begin next_away = away_score + 4'd1; away_score <= next_away; end
+                        if (sb_bases[2]) begin 
+                            next_away = away_score + 4'd1; 
+                            away_score <= next_away; 
+                        end
                         sb_bases <= {sb_bases[1:0], 1'b1};
                     end else begin
-                        if (sb_outs == 2'd2) begin next_outs = 2'd3; sb_outs <= 2'd3; end
-                        else begin next_outs = sb_outs + 2'd1; sb_outs <= next_outs; end
+                        if (sb_outs == 2'd2) begin 
+                            next_outs = 2'd3; 
+                            sb_outs <= 2'd3; 
+                        end else begin 
+                            next_outs = sb_outs + 2'd1; 
+                            sb_outs <= next_outs; 
+                        end
                     end
 
                     if (next_away > home_score) begin
-                        game_over_pending <= 1'b1; game_over_cnt <= 7'd0; game_result <= 2'd1;
+                        game_over_pending <= 1'b1; 
+                        game_over_cnt <= 7'd0; 
+                        game_result <= 2'd1;
                     end else if (next_outs == 2'd3) begin
-                        game_over_pending <= 1'b1; game_over_cnt <= 7'd0; game_result <= (next_away == home_score) ? 2'd3 : 2'd2;
+                        game_over_pending <= 1'b1; 
+                        game_over_cnt <= 7'd0; 
+                        game_result <= (next_away == home_score) ? 2'd3 : 2'd2;
                     end
                     swung_this_pitch <= 1'b0;
                 end
@@ -272,35 +333,83 @@ module batter #(
     generate
         if (TEST_BALL_ANIMATION) begin : test_ball_source
             localparam logic [2:0] TEST_START_PITCH=3'd0, TEST_PITCHING=3'd1, TEST_WAIT_STRIKE=3'd2, TEST_INTERMISSION=3'd3, TEST_WAIT_HIT_SCENE=3'd4, TEST_HIT_SCENE=3'd5;
-            logic [2:0] pitch_state; logic [1:0] pitch_type; logic [7:0] intermission_frame_count;
-            logic [10:0] elapsed_pitch_ms; logic pitch_start, trajectory_pitch_done;
+            logic [2:0] pitch_state; 
+            logic [1:0] pitch_type; 
+            logic [7:0] intermission_frame_count;
+            logic [10:0] elapsed_pitch_ms; 
+            logic pitch_start, trajectory_pitch_done;
             logic signed [10:0] trajectory_ball_x, trajectory_ball_y;
             assign pitch_start = pitch_state == TEST_START_PITCH;
             always_ff @(posedge pclk) begin
-                if (rst) begin pitch_state <= TEST_START_PITCH; pitch_type <= 2'd0; intermission_frame_count <= 8'd0; elapsed_pitch_ms <= 11'd0; end
-                else if (renderer_miss) begin pitch_state <= TEST_INTERMISSION; pitch_type <= pitch_type + 2'd1; intermission_frame_count <= 8'd0; elapsed_pitch_ms <= 11'd0; end
-                else if (renderer_hit) begin pitch_state <= TEST_WAIT_HIT_SCENE; pitch_type <= pitch_type + 2'd1; elapsed_pitch_ms <= 11'd0; end
-                else case (pitch_state)
-                    TEST_START_PITCH: begin pitch_state <= TEST_PITCHING; elapsed_pitch_ms <= 11'd0; end
-                    TEST_PITCHING: begin if (test_frame_end) elapsed_pitch_ms <= elapsed_pitch_ms + TEST_TIME_STEP_MS; if (trajectory_pitch_done) pitch_state <= TEST_WAIT_STRIKE; end
-                    TEST_WAIT_STRIKE: begin if (test_frame_end) elapsed_pitch_ms <= elapsed_pitch_ms + TEST_TIME_STEP_MS; end
-                    TEST_INTERMISSION: begin if (test_frame_end) begin if (intermission_frame_count == TEST_INTERMISSION_FRAMES-1) begin pitch_state <= TEST_START_PITCH; intermission_frame_count <= 8'd0; end else intermission_frame_count <= intermission_frame_count + 8'd1; end end
+                if (rst) begin 
+                    pitch_state <= TEST_START_PITCH; 
+                    pitch_type <= 2'd0; 
+                    intermission_frame_count <= 8'd0; 
+                    elapsed_pitch_ms <= 11'd0; 
+                end else if (renderer_miss) begin 
+                    pitch_state <= TEST_INTERMISSION; 
+                    pitch_type <= pitch_type + 2'd1; 
+                    intermission_frame_count <= 8'd0; 
+                    elapsed_pitch_ms <= 11'd0; 
+                end else if (renderer_hit) begin 
+                    pitch_state <= TEST_WAIT_HIT_SCENE; 
+                    pitch_type <= pitch_type + 2'd1; 
+                    elapsed_pitch_ms <= 11'd0; 
+                end else case (pitch_state)
+                    TEST_START_PITCH: begin 
+                        pitch_state <= TEST_PITCHING; 
+                        elapsed_pitch_ms <= 11'd0; 
+                    end
+                    TEST_PITCHING: begin 
+                        if (test_frame_end) elapsed_pitch_ms <= elapsed_pitch_ms + TEST_TIME_STEP_MS; 
+                        if (trajectory_pitch_done) pitch_state <= TEST_WAIT_STRIKE; 
+                    end
+                    TEST_WAIT_STRIKE: begin 
+                        if (test_frame_end) elapsed_pitch_ms <= elapsed_pitch_ms + TEST_TIME_STEP_MS; 
+                    end
+                    TEST_INTERMISSION: begin 
+                        if (test_frame_end) begin 
+                            if (intermission_frame_count == TEST_INTERMISSION_FRAMES-1) begin 
+                                pitch_state <= TEST_START_PITCH; 
+                                intermission_frame_count <= 8'd0; 
+                            end else intermission_frame_count <= intermission_frame_count + 8'd1; 
+                        end 
+                    end
                     TEST_WAIT_HIT_SCENE: if (frame_scene2) pitch_state <= TEST_HIT_SCENE;
-                    TEST_HIT_SCENE: if (!frame_scene2) begin pitch_state <= TEST_INTERMISSION; intermission_frame_count <= 8'd0; end
+                    TEST_HIT_SCENE: if (!frame_scene2) begin 
+                        pitch_state <= TEST_INTERMISSION; 
+                        intermission_frame_count <= 8'd0; 
+                    end
                     default: pitch_state <= TEST_START_PITCH;
                 endcase
             end
-            always_comb begin source_ball_x = trajectory_ball_x[9:0]; source_ball_y = trajectory_ball_y[9:0]; source_pitch_time_ms = elapsed_pitch_ms; source_aim_x = 5'd16; source_aim_y = 5'd16; source_pitch_type = pitch_type; end
+            always_comb begin 
+                source_ball_x = trajectory_ball_x[9:0]; 
+                source_ball_y = trajectory_ball_y[9:0]; 
+                source_pitch_time_ms = elapsed_pitch_ms; 
+                source_aim_x = 5'd16; 
+                source_aim_y = 5'd16; 
+                source_pitch_type = pitch_type; 
+            end
+
             trajectory_batter #(.PITCH_DELAY_FRAMES(0), .PITCH_TRAVEL_FRAMES(64)) test_trajectory (
                 .clk(pclk), .rst(rst), .frame_tick(test_frame_end), .pitch_start(pitch_start), .pitch_reset(renderer_hit || renderer_miss),
                 .pitch_type(pitch_type), .aim_x(5'd16), .aim_y(5'd16), .ball_x(trajectory_ball_x), .ball_y(trajectory_ball_y), .ball_r(), .pitch_active(), .pitch_done(trajectory_pitch_done)
             );
+
         end else begin : live_ball_source
             trajectory_batter #(.PITCH_DELAY_FRAMES(0), .PITCH_TRAVEL_FRAMES(64)) live_trajectory (
                 .clk(pclk), .rst(rst), .frame_tick(test_frame_end), .pitch_start(live_pitch_start), .pitch_reset(renderer_hit || renderer_miss),
                 .pitch_type(received_pitch_type), .aim_x(received_aim_x), .aim_y(received_aim_y), .ball_x(live_ball_x), .ball_y(live_ball_y), .ball_r(), .pitch_active(), .pitch_done()
             );
-            always_comb begin source_ball_x = live_ball_x[9:0]; source_ball_y = live_ball_y[9:0]; source_pitch_time_ms = received_pitch_time_ms; source_aim_x = received_aim_x; source_aim_y = received_aim_y; source_pitch_type = received_pitch_type; end
+            always_comb begin 
+                source_ball_x = live_ball_x[9:0]; 
+                source_ball_y = live_ball_y[9:0]; 
+                source_pitch_time_ms = received_pitch_time_ms; 
+                source_aim_x = received_aim_x; 
+                source_aim_y = received_aim_y; 
+                source_pitch_type = received_pitch_type; 
+            end
         end
     endgenerate
 
@@ -313,32 +422,72 @@ module batter #(
 
     always_ff @(posedge pclk) begin
         if (rst) begin
-            image_x_meta <= 9'd120; image_y_meta <= 8'd129; image_x_sync <= 9'd120; image_y_sync <= 8'd129;
-            ball_x_meta <= 10'd0; ball_y_meta <= 10'd0; pitch_time_meta <= 11'd0;
-            ball_x_sync <= 10'd0; ball_y_sync <= 10'd0; pitch_time_sync <= 11'd0;
-            frame_x <= 9'd120; frame_y <= 8'd129; frame_ball_x <= 10'd0; frame_ball_y <= 10'd0;
-            frame_pitch_time_ms <= 11'd0; frame_aim_x <= 5'd16; frame_aim_y <= 5'd16; frame_pitch_type <= 2'd0;
-            vsync_d <= 1'b1; scene2_active <= 1'b0; frame_scene2 <= 1'b0; bat_hollow <= 1'b1; frame_bat_hollow <= 1'b1;
-            debug_switch_meta <= 1'b0; debug_switch_sync <= 1'b0; frame_debug_mode <= 1'b0;
+            image_x_meta <= 9'd120; 
+            image_y_meta <= 8'd129; 
+            image_x_sync <= 9'd120; 
+            image_y_sync <= 8'd129;
+            ball_x_meta <= 10'd0; 
+            ball_y_meta <= 10'd0; 
+            pitch_time_meta <= 11'd0;
+            ball_x_sync <= 10'd0; 
+            ball_y_sync <= 10'd0; 
+            pitch_time_sync <= 11'd0;
+            frame_x <= 9'd120; 
+            frame_y <= 8'd129; 
+            frame_ball_x <= 10'd0; 
+            frame_ball_y <= 10'd0;
+            frame_pitch_time_ms <= 11'd0; 
+            frame_aim_x <= 5'd16; 
+            frame_aim_y <= 5'd16; 
+            frame_pitch_type <= 2'd0;
+            vsync_d <= 1'b1; 
+            scene2_active <= 1'b0; 
+            frame_scene2 <= 1'b0; 
+            bat_hollow <= 1'b1; 
+            frame_bat_hollow <= 1'b1;
+            debug_switch_meta <= 1'b0; 
+            debug_switch_sync <= 1'b0; 
+            frame_debug_mode <= 1'b0;
         end else begin
-            debug_switch_meta <= sw[0]; debug_switch_sync <= debug_switch_meta;
-            image_x_meta <= image_x; image_y_meta <= image_y; image_x_sync <= image_x_meta; image_y_sync <= image_y_meta;
-            ball_x_meta <= source_ball_x; ball_y_meta <= source_ball_y; pitch_time_meta <= source_pitch_time_ms;
-            ball_x_sync <= ball_x_meta; ball_y_sync <= ball_y_meta; pitch_time_sync <= pitch_time_meta;
+            debug_switch_meta <= sw[0]; 
+            debug_switch_sync <= debug_switch_meta;
+            image_x_meta <= image_x; 
+            image_y_meta <= image_y; 
+            image_x_sync <= image_x_meta; 
+            image_y_sync <= image_y_meta;
+            ball_x_meta <= source_ball_x; 
+            ball_y_meta <= source_ball_y; 
+            pitch_time_meta <= source_pitch_time_ms;
+            ball_x_sync <= ball_x_meta; 
+            ball_y_sync <= ball_y_meta; 
+            pitch_time_sync <= pitch_time_meta;
             vsync_d <= vsync;
 
-            if (!in_title_screen && btnL_deb_one && scene2_active) begin scene2_active <= 1'b0; bat_hollow <= 1'b1; end
-            else if (!in_title_screen) begin
-                if (live_pitch_start) begin scene2_active <= 1'b0; bat_hollow <= 1'b1; end
+            if (!in_title_screen && btnL_deb_one && scene2_active) begin 
+                scene2_active <= 1'b0; 
+                bat_hollow <= 1'b1; 
+            end else if (!in_title_screen) begin
+                if (live_pitch_start) begin 
+                    scene2_active <= 1'b0; 
+                    bat_hollow <= 1'b1; 
+                end
                 if (btn_deb_one && !scene2_active && bat_hollow) bat_hollow <= 1'b0;
                 if (renderer_hit) scene2_active <= 1'b1;
                 if (renderer_miss) bat_hollow <= 1'b1;
             end
 
             if (vsync && !vsync_d) begin
-                frame_x <= image_x_sync; frame_y <= image_y_sync; frame_ball_x <= ball_x_sync; frame_ball_y <= ball_y_sync;
-                frame_pitch_time_ms <= pitch_time_sync; frame_aim_x <= source_aim_x; frame_aim_y <= source_aim_y;
-                frame_pitch_type <= source_pitch_type; frame_scene2 <= scene2_active; frame_bat_hollow <= bat_hollow; frame_debug_mode <= debug_switch_sync;
+                frame_x <= image_x_sync; 
+                frame_y <= image_y_sync; 
+                frame_ball_x <= ball_x_sync; 
+                frame_ball_y <= ball_y_sync;
+                frame_pitch_time_ms <= pitch_time_sync; 
+                frame_aim_x <= source_aim_x; 
+                frame_aim_y <= source_aim_y;
+                frame_pitch_type <= source_pitch_type; 
+                frame_scene2 <= scene2_active; 
+                frame_bat_hollow <= bat_hollow; 
+                frame_debug_mode <= debug_switch_sync;
             end
         end
     end
@@ -369,15 +518,31 @@ module batter #(
 endmodule
 
 module batter_collision #(
-    parameter integer BAT_WIDTH = 150, parameter integer BAT_HEIGHT = 15, parameter integer HITTABLE_PERCENT = 60,
-    parameter integer SWING_WINDOW_START_MS = 750, parameter integer SWING_WINDOW_END_MS = 1250, parameter integer MISS_FRAMES = 12
+    parameter integer BAT_WIDTH = 150, 
+    parameter integer BAT_HEIGHT = 15, 
+    parameter integer HITTABLE_PERCENT = 60,
+    parameter integer SWING_WINDOW_START_MS = 750, 
+    parameter integer SWING_WINDOW_END_MS = 1250, 
+    parameter integer MISS_FRAMES = 12
 ) (
-    input logic pclk, input logic reset, input logic swing_pulse, input logic scene2, input logic frame_end,
-    input logic [9:0] ball_x, input logic [9:0] ball_y, input logic [4:0] ball_radius, input logic [10:0] pitch_time_ms,
-    input logic [9:0] bat_x, input logic [8:0] bat_y,
-    output logic hit_pulse, output logic miss_pulse, output logic [2:0] hit_direction, output logic [1:0] hit_type
+    input logic pclk, 
+    input logic reset, 
+    input logic swing_pulse, 
+    input logic scene2, 
+    input logic frame_end,
+    input logic [9:0] ball_x, 
+    input logic [9:0] ball_y, 
+    input logic [4:0] ball_radius, 
+    input logic [10:0] pitch_time_ms,
+    input logic [9:0] bat_x, 
+    input logic [8:0] bat_y,
+    output logic hit_pulse, 
+    output logic miss_pulse, 
+    output logic [2:0] hit_direction, 
+    output logic [1:0] hit_type
 );
-    logic ball_hits_bat, miss_pending, pitch_resolved; logic [3:0] miss_frame_count;
+    logic ball_hits_bat, miss_pending, pitch_resolved; 
+    logic [3:0] miss_frame_count;
     localparam integer HITTABLE_WIDTH = (BAT_WIDTH * HITTABLE_PERCENT) / 100;
     localparam integer HIT_PART_WIDTH = HITTABLE_WIDTH / 5;
 
@@ -387,12 +552,23 @@ module batter_collision #(
     end
 
     always_ff @(posedge pclk) begin
-        if (reset) begin hit_pulse <= 1'b0; miss_pulse <= 1'b0; miss_pending <= 1'b0; pitch_resolved <= 1'b0; miss_frame_count <= 4'd0; hit_direction <= 3'd2; hit_type <= 2'd1; end
-        else begin
-            hit_pulse <= 1'b0; miss_pulse <= 1'b0;
+        if (reset) begin 
+            hit_pulse <= 1'b0; 
+            miss_pulse <= 1'b0; 
+            miss_pending <= 1'b0; 
+            pitch_resolved <= 1'b0; 
+            miss_frame_count <= 4'd0; 
+            hit_direction <= 3'd2; 
+            hit_type <= 2'd1; 
+        end else begin
+            hit_pulse <= 1'b0; 
+            miss_pulse <= 1'b0;
             if (pitch_time_ms < 11'd100) pitch_resolved <= 1'b0;
-            if (scene2) begin miss_pending <= 1'b0; pitch_resolved <= 1'b0; miss_frame_count <= 4'd0; end
-            else begin
+            if (scene2) begin 
+                miss_pending <= 1'b0; 
+                pitch_resolved <= 1'b0; 
+                miss_frame_count <= 4'd0; 
+            end else begin
                 if (!pitch_resolved && !miss_pending) begin
                     if (swing_pulse) begin
                         if (ball_hits_bat && (pitch_time_ms >= SWING_WINDOW_START_MS) && (pitch_time_ms <= SWING_WINDOW_END_MS)) begin
@@ -405,12 +581,24 @@ module batter_collision #(
                             if (pitch_time_ms < 11'd920) hit_type <= 2'd2;
                             else if (pitch_time_ms <= 11'd1080) hit_type <= 2'd1;
                             else hit_type <= 2'd0;
-                        end else begin miss_pending <= 1'b1; pitch_resolved <= 1'b1; miss_frame_count <= 4'd0; end
-                    end else if (pitch_time_ms > SWING_WINDOW_END_MS) begin miss_pending <= 1'b1; pitch_resolved <= 1'b1; miss_frame_count <= 4'd0; end
+                        end else begin 
+                            miss_pending <= 1'b1; 
+                            pitch_resolved <= 1'b1; 
+                            miss_frame_count <= 4'd0; 
+                        end
+                    end else if (pitch_time_ms > SWING_WINDOW_END_MS) begin 
+                        miss_pending <= 1'b1; 
+                        pitch_resolved <= 1'b1; 
+                        miss_frame_count <= 4'd0; 
+                    end
                 end
                 if (miss_pending && frame_end) begin
-                    if (miss_frame_count == MISS_FRAMES - 1) begin miss_pulse <= 1'b1; miss_pending <= 1'b0; pitch_resolved <= 1'b1; miss_frame_count <= 4'd0; end
-                    else miss_frame_count <= miss_frame_count + 1'b1;
+                    if (miss_frame_count == MISS_FRAMES - 1) begin 
+                        miss_pulse <= 1'b1; 
+                        miss_pending <= 1'b0; 
+                        pitch_resolved <= 1'b1; 
+                        miss_frame_count <= 4'd0; 
+                    end else miss_frame_count <= miss_frame_count + 1'b1;
                 end
             end
         end
@@ -418,14 +606,26 @@ module batter_collision #(
 endmodule
 
 module trajectory_batter #(
-    parameter integer ZONE_CENTER_X = 314, parameter integer ZONE_CENTER_Y = 255,
-    parameter integer PITCH_START_X = 300, parameter integer PITCH_START_Y = 152,
-    parameter integer PITCH_DELAY_FRAMES = 180, parameter integer PITCH_TRAVEL_FRAMES = 64
+    parameter integer ZONE_CENTER_X = 314, 
+    parameter integer ZONE_CENTER_Y = 255,
+    parameter integer PITCH_START_X = 300, 
+    parameter integer PITCH_START_Y = 152,
+    parameter integer PITCH_DELAY_FRAMES = 180, 
+    parameter integer PITCH_TRAVEL_FRAMES = 64
 ) (
-    input logic clk, input logic rst, input logic frame_tick, input logic pitch_start, input logic pitch_reset,
-    input logic [1:0] pitch_type, input logic [4:0] aim_x, input logic [4:0] aim_y,
-    output logic signed [10:0] ball_x, output logic signed [10:0] ball_y, output logic [4:0] ball_r,
-    output logic pitch_active, output logic pitch_done
+    input logic clk, 
+    input logic rst, 
+    input logic frame_tick, 
+    input logic pitch_start, 
+    input logic pitch_reset,
+    input logic [1:0] pitch_type, 
+    input logic [4:0] aim_x, 
+    input logic [4:0] aim_y,
+    output logic signed [10:0] ball_x, 
+    output logic signed [10:0] ball_y, 
+    output logic [4:0] ball_r,
+    output logic pitch_active, 
+    output logic pitch_done
 );
     logic [7:0] delay_cnt; logic [6:0] pitch_progress; logic waiting_delay; logic [1:0] cur_pitch_type; logic [4:0] cur_aim_x, cur_aim_y;
     logic signed [10:0] pitch_target_x, pitch_target_y, pitch_break_x, pitch_break_y;

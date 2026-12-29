@@ -11,9 +11,6 @@ module handshake #(
     output logic             pmod_valid,
     output logic [WIDTH-1:0] pmod_tx_data,
     input  logic             pmod_ack_in,
-
-
-
     //data to self
     output logic             rx_start,
     output logic [WIDTH-1:0] rx_data, 
